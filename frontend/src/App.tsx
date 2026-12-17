@@ -2,7 +2,13 @@ import React, { useEffect, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { Sparkles } from 'lucide-react';
 
-import { api } from './lib/api';
+import {
+  api,
+  clearAccessToken,
+  refreshAccessTokenSingleFlight,
+  registerSessionExpiredHandler,
+  setAccessToken,
+} from './lib/api';
 import type {
   ActionApproval,
   AgentRun,
@@ -45,7 +51,8 @@ import { TasksView } from './components/tasks/TasksView';
 import { MyWorkspaceView } from './components/workspace/MyWorkspaceView';
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(localStorage.getItem('lifesync_access_token'));
+  const [token, setToken] = useState<string | null>(null);
+  const [authBootstrapping, setAuthBootstrapping] = useState<boolean>(true);
   const [user, setUser] = useState<User | null>(null);
   const [rolesCatalog, setRolesCatalog] = useState<Role[]>([]);
   const [activeRole, setActiveRole] = useState<string>('personal');
@@ -57,10 +64,12 @@ export default function App() {
   const [loading, setLoading] = useState(false);
 
   // Auth Form State
-  const [isRegister, setIsRegister] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authFullName, setAuthFullName] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
   const [authError, setAuthError] = useState('');
 
   // Domain States
@@ -163,6 +172,31 @@ export default function App() {
   };
 
   useEffect(() => {
+    registerSessionExpiredHandler(() => {
+      clearAccessToken();
+      setToken(null);
+      setUser(null);
+      setDashboardSummary(null);
+      setChatHistory([]);
+    });
+
+    let mounted = true;
+    (async () => {
+      const refreshed = await refreshAccessTokenSingleFlight();
+      if (mounted && refreshed) {
+        setToken(refreshed);
+      }
+      if (mounted) {
+        setAuthBootstrapping(false);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (token) loadUserData();
   }, [token]);
 
@@ -186,15 +220,37 @@ export default function App() {
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setAuthNotice('');
     setLoading(true);
     try {
-      const endpoint = isRegister ? '/auth/register' : '/auth/login';
-      const body = isRegister
-        ? { email: authEmail, password: authPassword, full_name: authFullName }
-        : { email: authEmail, password: authPassword };
+      if (authMode === 'forgot') {
+        const res = await api.post('/auth/forgot-password', { email: authEmail });
+        setAuthNotice(res.data.message || 'Reset instructions issued.');
+        if (res.data.reset_token_preview) {
+          setResetToken(res.data.reset_token_preview);
+          setAuthMode('reset');
+        }
+        return;
+      }
+      if (authMode === 'reset') {
+        await api.post('/auth/reset-password', {
+          token: resetToken,
+          new_password: authPassword,
+        });
+        setAuthNotice('Password reset complete. You can sign in now.');
+        setAuthMode('login');
+        setAuthPassword('');
+        return;
+      }
+
+      const endpoint = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const body =
+        authMode === 'register'
+          ? { email: authEmail, password: authPassword, full_name: authFullName }
+          : { email: authEmail, password: authPassword };
       const res = await api.post(endpoint, body);
       const accToken = res.data.tokens.access_token;
-      localStorage.setItem('lifesync_access_token', accToken);
+      setAccessToken(accToken);
       setToken(accToken);
     } catch (err: any) {
       setAuthError(err.response?.data?.detail || 'Authentication failed. Please verify credentials.');
@@ -203,8 +259,13 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('lifesync_access_token');
+  const handleLogout = async () => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // Clear local session state regardless of network result
+    }
+    clearAccessToken();
     setToken(null);
     setUser(null);
     setDashboardSummary(null);
@@ -389,6 +450,14 @@ export default function App() {
   const availableRoleSlugs = user?.roles?.map((r) => r.role?.slug || r.role_id) || ['personal'];
 
   // --- RENDER SCREEN: AUTHENTICATION ---
+  if (authBootstrapping) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-300 text-xs">
+        Restoring secure session...
+      </div>
+    );
+  }
+
   if (!token) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-indigo-950/40 to-slate-950 select-none">
@@ -399,12 +468,12 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-xl font-bold tracking-tight text-white">LifeSync AI</h1>
-              <p className="text-xs text-indigo-400 font-mono">Personal Life Management OS</p>
+              <p className="text-xs text-indigo-400 font-mono">Adaptive Personal Intelligence OS</p>
             </div>
           </div>
 
           <form onSubmit={handleAuth} className="space-y-4">
-            {isRegister && (
+            {authMode === 'register' && (
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
                 <div className="relative">
@@ -419,30 +488,55 @@ export default function App() {
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
-              <input
-                type="email"
-                required
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="you@domain.com"
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
-              />
-            </div>
+            {(authMode === 'login' || authMode === 'register' || authMode === 'forgot') && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
+                <input
+                  type="email"
+                  required
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="you@domain.com"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
+                />
+              </div>
+            )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
-              />
-            </div>
+            {authMode === 'reset' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Reset Token</label>
+                <input
+                  required
+                  value={resetToken}
+                  onChange={(e) => setResetToken(e.target.value)}
+                  placeholder="Paste reset token"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none font-mono"
+                />
+              </div>
+            )}
+
+            {(authMode === 'login' || authMode === 'register' || authMode === 'reset') && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  {authMode === 'reset' ? 'New Password' : 'Password'}
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
+                />
+              </div>
+            )}
+
+            {authNotice && (
+              <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 text-xs">
+                {authNotice}
+              </div>
+            )}
 
             {authError && (
               <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
@@ -455,22 +549,41 @@ export default function App() {
               className="w-full py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 font-semibold text-xs text-white shadow-lg shadow-indigo-600/30 transition cursor-pointer disabled:opacity-50"
             >
               {loading
-                ? 'Authenticating...'
-                : isRegister
+                ? 'Processing...'
+                : authMode === 'register'
                 ? 'Create LifeSync OS Account'
+                : authMode === 'forgot'
+                ? 'Send Password Reset'
+                : authMode === 'reset'
+                ? 'Update Password'
                 : 'Sign In to LifeSync'}
             </button>
           </form>
 
-          <button
-            onClick={() => {
-              setIsRegister(!isRegister);
-              setAuthError('');
-            }}
-            className="w-full mt-4 text-xs text-slate-400 hover:text-indigo-400 transition cursor-pointer text-center"
-          >
-            {isRegister ? 'Already registered? Sign in' : "Don't have an account? Set up your OS"}
-          </button>
+          <div className="mt-4 flex flex-col gap-2 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'register' ? 'login' : 'register');
+                setAuthError('');
+                setAuthNotice('');
+              }}
+              className="text-xs text-slate-400 hover:text-indigo-400 transition cursor-pointer"
+            >
+              {authMode === 'register' ? 'Already registered? Sign in' : "Don't have an account? Set up your OS"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'forgot' ? 'login' : 'forgot');
+                setAuthError('');
+                setAuthNotice('');
+              }}
+              className="text-xs text-slate-500 hover:text-indigo-400 transition cursor-pointer"
+            >
+              {authMode === 'forgot' || authMode === 'reset' ? 'Back to Sign In' : 'Forgot password?'}
+            </button>
+          </div>
         </div>
       </div>
     );
