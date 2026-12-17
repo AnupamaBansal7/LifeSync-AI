@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -318,13 +318,54 @@ async def sync_integration(
         )
 
     if service == "google":
-        sync_res = await IntegrationsService.sync_google_tasks_with_db(db, current_user.id)
-        if not sync_res.get("success"):
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=sync_res.get("error", "Sync failed."))
+        task_sync = await IntegrationsService.sync_google_tasks_with_db(db, current_user.id)
+        cal_sync = await IntegrationsService.sync_google_calendar_to_db(db, current_user.id)
+        if not task_sync.get("success") and not cal_sync.get("success"):
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=cal_sync.get("error") or task_sync.get("error") or "Sync failed.",
+            )
 
     rec.last_synced_at = datetime.now(timezone.utc)
     await db.commit()
     return {"success": True, "service": service, "last_synced_at": rec.last_synced_at.isoformat()}
+
+
+@router.post("/google/extract-commitments")
+async def extract_gmail_commitments(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await IntegrationsService.extract_gmail_commitments_to_inbox(db, current_user.id)
+
+
+class DriveImportRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=10)
+    project_id: Optional[uuid.UUID] = None
+    external_file_id: Optional[str] = None
+
+
+@router.post("/google/drive/import")
+async def import_drive_document(
+    payload: DriveImportRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.ai.memory.rag_service import ingest_document
+    from app.core.authorization import assert_optional_fk_owned
+    from app.models.productivity import Project
+
+    await assert_optional_fk_owned(db, Project, payload.project_id, current_user.id, "project_id")
+    docs = await ingest_document(
+        db=db,
+        user_id=current_user.id,
+        title=payload.title,
+        content=payload.content,
+        project_id=payload.project_id,
+        metadata={"source": "google_drive", "external_file_id": payload.external_file_id},
+    )
+    return {"imported_chunks": len(docs), "document_ids": [str(d.id) for d in docs]}
 
 
 @router.get("/google/emails")

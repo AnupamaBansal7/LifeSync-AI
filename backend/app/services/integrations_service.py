@@ -1391,3 +1391,122 @@ class IntegrationsService:
             "connected_provider": emails_res.get("provider", "none"),
             "account_email": emails_res.get("account_email"),
         }
+
+    @staticmethod
+    async def sync_google_calendar_to_db(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """Deduplicated Google Calendar synchronization into local CalendarEvent records."""
+        from app.models.calendar import CalendarEvent
+
+        cal_res = await IntegrationsService.list_google_calendar_events(db, user_id)
+        if not cal_res.get("connected"):
+            return {"success": False, "error": cal_res.get("error", "Google Calendar not connected."), "synced": 0}
+
+        events = cal_res.get("events", [])
+        inserted = 0
+        updated = 0
+        for ev in events:
+            ext_id = ev.get("id")
+            if not ext_id:
+                continue
+            raw_start = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date")
+            raw_end = (ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date")
+            if not raw_start or not raw_end:
+                continue
+            try:
+                s_dt = datetime.fromisoformat(str(raw_start).replace("Z", "+00:00"))
+                e_dt = datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
+                if s_dt.tzinfo is None:
+                    s_dt = s_dt.replace(tzinfo=timezone.utc)
+                if e_dt.tzinfo is None:
+                    e_dt = e_dt.replace(tzinfo=timezone.utc)
+                if e_dt <= s_dt:
+                    e_dt = s_dt + timedelta(hours=1)
+            except Exception:
+                continue
+
+            existing = (
+                await db.execute(
+                    select(CalendarEvent).where(
+                        CalendarEvent.user_id == user_id,
+                        CalendarEvent.external_event_id == str(ext_id),
+                    )
+                )
+            ).scalar_one_or_none()
+
+            summary = str(ev.get("summary") or "External Event")[:255]
+            if existing:
+                if existing.title != summary or existing.start_time != s_dt or existing.end_time != e_dt:
+                    existing.title = summary
+                    existing.start_time = s_dt
+                    existing.end_time = e_dt
+                    updated += 1
+            else:
+                db.add(
+                    CalendarEvent(
+                        user_id=user_id,
+                        title=summary,
+                        event_type="meeting",
+                        start_time=s_dt,
+                        end_time=e_dt,
+                        is_locked=True,
+                        external_event_id=str(ext_id),
+                        source="google_calendar",
+                    )
+                )
+                inserted += 1
+
+        await db.commit()
+        return {"success": True, "inserted": inserted, "updated": updated, "synced": inserted + updated}
+
+    @staticmethod
+    async def extract_gmail_commitments_to_inbox(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """Stage potential email commitments & deadlines into Universal Inbox without auto-creating Tasks."""
+        from app.models.inbox import InboxItem
+        from app.services.inbox_service import _deterministic_extract
+
+        emails_res = await IntegrationsService.fetch_unified_emails(db, user_id, folder="inbox", page_size=15)
+        if not emails_res.get("connected"):
+            return {"success": False, "error": emails_res.get("error", "Email provider not connected."), "staged": 0}
+
+        staged = 0
+        for m in emails_res.get("messages", []):
+            msg_id = str(m.get("id") or "")
+            subject = str(m.get("subject") or "")
+            snippet = str(m.get("snippet") or "")
+            combined = f"{subject} {snippet}".strip()
+            lower = combined.lower()
+            if not any(k in lower for k in ("deadline", "due", "submit", "review", "action required", "urgent")):
+                continue
+
+            source_tag = f"email:{msg_id}"
+            dup = (
+                await db.execute(
+                    select(InboxItem).where(InboxItem.user_id == user_id, InboxItem.source == source_tag)
+                )
+            ).scalar_one_or_none()
+            if dup:
+                continue
+
+            ext = _deterministic_extract(f"{subject} — {snippet}", [], [])
+            db.add(
+                InboxItem(
+                    user_id=user_id,
+                    raw_content=f"[Email from {m.get('sender', 'unknown')}] {combined}"[:4000],
+                    source=source_tag,
+                    attachments=[{"provider": emails_res.get("provider"), "message_id": msg_id, "subject": subject}],
+                    status="ready_for_review",
+                    proposed_entity_type=ext.proposed_entity_type,
+                    extracted_payload=ext.model_dump(),
+                    processing_history=[],
+                )
+            )
+            staged += 1
+
+        await db.commit()
+        return {"success": True, "staged": staged}
