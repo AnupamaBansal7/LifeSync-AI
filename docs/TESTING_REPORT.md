@@ -76,4 +76,10 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `70 passed, 83 warnings in 32.22s` (adds `test_persistent_assistant_rag.py` covering conversation CRUD/archive/search/isolation, SSE `/chat/stream`, memory edit & disable toggle, SHA-256 chunk deduplication, and grounded citation search). |
 | **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `6 passed (6)` in Vitest; Vite build exited 0 in `1.61s` (`AIAssistantWorkspace` `15.71 kB`); `oxlint` `0 errors`. |
 
+### Phase 8 — Constraint-Aware Adaptive Planner (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `71 passed, 87 warnings in 30.05s` (adds `test_adaptive_planner.py` verifying locked-event preservation, dependency topological ordering, infeasible deadline diagnostics, idempotent `/apply`, and `/replan`). |
+| **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `6 passed (6)` in Vitest; Vite build exited 0 in `1.82s` (`PlannerView` `19.59 kB`); `oxlint` `0 errors`. |
+
 

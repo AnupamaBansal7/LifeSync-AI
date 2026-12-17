@@ -56,8 +56,8 @@ const TasksView = lazy(() => import('./components/tasks/TasksView').then((m) => 
 const MyWorkspaceView = lazy(() =>
   import('./components/workspace/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView }))
 );
-const CalendarView = lazy(() =>
-  import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView }))
+const PlannerView = lazy(() =>
+  import('./components/planner/PlannerView').then((m) => ({ default: m.PlannerView }))
 );
 const GoalsView = lazy(() => import('./components/goals/GoalsView').then((m) => ({ default: m.GoalsView })));
 const HabitsView = lazy(() => import('./components/habits/HabitsView').then((m) => ({ default: m.HabitsView })));
@@ -469,7 +469,7 @@ const AuthenticatedShell: React.FC = () => {
                 <Route
                   path="/planner"
                   element={
-                    <CalendarView
+                    <PlannerView
                       events={eventsQ.data || []}
                       dailyPlans={plansQ.data || []}
                       activeRole={activeRole}
@@ -481,9 +481,8 @@ const AuthenticatedShell: React.FC = () => {
                         await api.delete(`/calendar/events/${id}`);
                         qc.invalidateQueries({ queryKey: ['calendar'] });
                       }}
-                      onGeneratePlan={() => {
-                        navigate('/assistant');
-                        handleSendMessage('Generate a conflict-aware daily plan for today');
+                      onRefreshAll={async () => {
+                        await qc.invalidateQueries();
                       }}
                     />
                   }

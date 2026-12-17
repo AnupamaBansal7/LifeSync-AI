@@ -14,6 +14,7 @@ from app.api.v1 import (
     inbox,
     intake,
     integrations,
+    planner,
     proactive,
     projects,
     system_health,
@@ -30,6 +31,7 @@ api_router.include_router(inbox.router)
 api_router.include_router(tasks.router)
 api_router.include_router(goals_habits.router)
 api_router.include_router(calendar.router)
+api_router.include_router(planner.router)
 api_router.include_router(focus.router)
 api_router.include_router(email.router)
 api_router.include_router(executions.router)
