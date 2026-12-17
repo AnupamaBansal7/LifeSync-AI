@@ -187,6 +187,11 @@ const AuthenticatedShell: React.FC = () => {
     setOnboardingBusy(true);
     try {
       await api.post('/users/onboarding', onboardingData);
+      try {
+        await api.post('/planner/generate', { horizon_days: 1 });
+      } catch {
+        // planning optional if onboarding goal list was empty
+      }
       confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
       await reloadUser();
       navigate('/today');
