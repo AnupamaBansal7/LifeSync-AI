@@ -3,18 +3,26 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.automation import AutomationRule, AutomationTriggerLog, Notification
-from app.models.calendar import CalendarEvent, DailyPlan
-from app.models.productivity import Habit, HabitLog, Task
+from app.models.calendar import DailyPlan
+from app.models.productivity import Habit, HabitLog, Project, Task
 from app.models.user import User
+from app.services.planner_service import PlannerService
 from app.services.shadow_execution_service import ShadowExecutionService
 
 
 def _get_user_now(user: Optional[User]) -> Tuple[datetime, str]:
-    tz_str = user.preferences.timezone if user and user.preferences and user.preferences.timezone else "UTC"
+    tz_str = "UTC"
+    try:
+        if user is not None and user.preferences and user.preferences.timezone:
+            tz_str = user.preferences.timezone
+    except Exception:
+        tz_str = "UTC"
+    if tz_str.upper() == "UTC":
+        return datetime.now(timezone.utc), "UTC"
     try:
         tz = ZoneInfo(tz_str)
         return datetime.now(tz), tz_str
@@ -22,12 +30,48 @@ def _get_user_now(user: Optional[User]) -> Tuple[datetime, str]:
         return datetime.now(timezone.utc), "UTC"
 
 
-def _evaluate_schedule_trigger(rule: AutomationRule, user_now: datetime) -> Tuple[bool, Dict[str, Any]]:
-    """
-    Evaluate scheduled time & weekday constraints in the user's local timezone.
-    Prevents duplicate firing on the same calendar date once the scheduled time passes.
-    """
+def compute_next_run_at(rule: AutomationRule, user: Optional[User] = None) -> datetime:
+    """Compute the next timezone-aware UTC timestamp when an automation should be evaluated."""
+    user_now, _ = _get_user_now(user)
     cfg = rule.trigger_config or {}
+
+    if rule.trigger_type == "schedule":
+        interval_min = cfg.get("interval_minutes")
+        if interval_min is not None:
+            mins = max(1, int(interval_min))
+            return datetime.now(timezone.utc) + timedelta(minutes=mins)
+
+        time_str = str(cfg.get("time", "08:00"))
+        try:
+            hh, mm = map(int, time_str.split(":"))
+        except Exception:
+            hh, mm = 8, 0
+        days = [str(d).lower()[:3] for d in cfg.get("days", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])]
+        for offset in range(0, 8):
+            cand_date = user_now.date() + timedelta(days=offset)
+            day_abbr = cand_date.strftime("%a").lower()[:3]
+            if days and day_abbr not in days:
+                continue
+            cand_local = datetime.combine(cand_date, time(hour=hh, minute=mm), tzinfo=user_now.tzinfo)
+            if cand_local > user_now:
+                return cand_local.astimezone(timezone.utc)
+        return datetime.now(timezone.utc) + timedelta(days=1)
+
+    # Condition-driven triggers re-evaluate on a short responsive 15-minute cadence
+    return datetime.now(timezone.utc) + timedelta(minutes=15)
+
+
+def _evaluate_schedule_trigger(rule: AutomationRule, user_now: datetime) -> Tuple[bool, Dict[str, Any]]:
+    cfg = rule.trigger_config or {}
+    interval_min = cfg.get("interval_minutes")
+    if interval_min is not None:
+        mins = max(1, int(interval_min))
+        if rule.last_triggered_at:
+            elapsed = (datetime.now(timezone.utc) - rule.last_triggered_at).total_seconds()
+            if elapsed < mins * 60:
+                return False, {"reason": f"Waiting for {mins}m interval."}
+        return True, {"interval_minutes": mins, "local_date": user_now.date().isoformat()}
+
     time_str = str(cfg.get("time", "08:00"))
     days = [str(d).lower()[:3] for d in cfg.get("days", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])]
     day_abbr = user_now.strftime("%a").lower()[:3]
@@ -53,7 +97,64 @@ def _evaluate_schedule_trigger(rule: AutomationRule, user_now: datetime) -> Tupl
 
 
 class AutomationRunnerService:
-    """Evaluates real conditions/schedules and executes verified automation handlers."""
+    """Evaluates triggers & conditions, acquires execution leases, and executes verified automation handlers."""
+
+    @classmethod
+    async def acquire_lease(
+        cls,
+        db: AsyncSession,
+        rule_id: uuid.UUID,
+        worker_id: str,
+        ttl_seconds: int = 120,
+    ) -> bool:
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=ttl_seconds)
+        stmt = (
+            update(AutomationRule)
+            .where(
+                AutomationRule.id == rule_id,
+                or_(AutomationRule.lease_expires_at.is_(None), AutomationRule.lease_expires_at < now),
+            )
+            .values(lease_owner=worker_id, lease_expires_at=expires)
+            .returning(AutomationRule.id)
+        )
+        res = await db.execute(stmt)
+        await db.commit()
+        return res.scalar_one_or_none() is not None
+
+    @classmethod
+    async def release_lease(cls, db: AsyncSession, rule_id: uuid.UUID, worker_id: str) -> None:
+        await db.execute(
+            update(AutomationRule)
+            .where(AutomationRule.id == rule_id, AutomationRule.lease_owner == worker_id)
+            .values(lease_owner=None, lease_expires_at=None)
+        )
+        await db.commit()
+
+    @classmethod
+    async def evaluate_conditions_filter(
+        cls,
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        conditions: Dict[str, Any],
+        matching_tasks: List[Task],
+    ) -> Tuple[bool, List[Task], str]:
+        if not conditions:
+            return True, matching_tasks, "No extra filters"
+
+        filtered = list(matching_tasks)
+        if conditions.get("priority"):
+            filtered = [t for t in filtered if t.priority == conditions["priority"]]
+        if conditions.get("project_id"):
+            filtered = [t for t in filtered if str(t.project_id) == str(conditions["project_id"])]
+        if conditions.get("goal_id"):
+            filtered = [t for t in filtered if str(t.goal_id) == str(conditions["goal_id"])]
+
+        if conditions.get("priority") or conditions.get("project_id") or conditions.get("goal_id"):
+            if not filtered and matching_tasks:
+                return False, [], "No matching items satisfy rule filter conditions."
+
+        return True, filtered, "Conditions satisfied"
 
     @classmethod
     async def evaluate_rule_condition(
@@ -67,6 +168,7 @@ class AutomationRunnerService:
         user_now, _ = _get_user_now(user)
         now_utc = datetime.now(timezone.utc)
         cfg = rule.trigger_config or {}
+        conds = rule.conditions or {}
 
         if force_manual:
             return True, {"trigger_mode": "manual"}
@@ -80,15 +182,17 @@ class AutomationRunnerService:
             res = await db.execute(
                 select(Task).where(
                     Task.user_id == user_id,
+                    Task.is_archived.is_(False),
                     Task.status.in_(["todo", "in_progress"]),
                     Task.due_date.is_not(None),
                     Task.due_date < cutoff,
-                ).limit(10)
+                ).limit(20)
             )
             overdue = list(res.scalars().all())
-            if overdue:
-                return True, {"overdue_count": len(overdue), "tasks": [t.title for t in overdue]}
-            return False, {"overdue_count": 0}
+            ok, filtered, msg = await cls.evaluate_conditions_filter(db, user_id, conds, overdue)
+            if ok and filtered:
+                return True, {"overdue_count": len(filtered), "tasks": [t.title for t in filtered[:5]]}
+            return False, {"overdue_count": 0, "reason": msg if not ok else "No overdue tasks matching conditions"}
 
         if rule.trigger_type == "deadline_approaching":
             hours_before = int(cfg.get("hours_before", 24) or 24)
@@ -96,16 +200,18 @@ class AutomationRunnerService:
             res = await db.execute(
                 select(Task).where(
                     Task.user_id == user_id,
+                    Task.is_archived.is_(False),
                     Task.status.in_(["todo", "in_progress"]),
                     Task.due_date.is_not(None),
                     Task.due_date >= now_utc,
                     Task.due_date <= horizon,
-                ).limit(10)
+                ).limit(20)
             )
             impending = list(res.scalars().all())
-            if impending:
-                return True, {"approaching_count": len(impending), "tasks": [t.title for t in impending]}
-            return False, {"approaching_count": 0}
+            ok, filtered, msg = await cls.evaluate_conditions_filter(db, user_id, conds, impending)
+            if ok and filtered:
+                return True, {"approaching_count": len(filtered), "tasks": [t.title for t in filtered[:5]]}
+            return False, {"approaching_count": 0, "reason": msg if not ok else "No approaching deadlines"}
 
         if rule.trigger_type == "habit_missed":
             remind_time_str = str(cfg.get("remind_time", "19:00"))
@@ -117,23 +223,39 @@ class AutomationRunnerService:
             except Exception:
                 pass
 
-            habits = list((await db.execute(
-                select(Habit).where(Habit.user_id == user_id, Habit.is_active.is_(True))
-            )).scalars().all())
+            habits = list(
+                (
+                    await db.execute(
+                        select(Habit).where(
+                            Habit.user_id == user_id,
+                            Habit.is_active.is_(True),
+                            Habit.is_paused.is_(False),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
             if not habits:
                 return False, {"reason": "No active habits."}
 
-            done_ids = set((await db.execute(
-                select(HabitLog.habit_id).where(
-                    HabitLog.habit_id.in_([h.id for h in habits]),
-                    HabitLog.log_date == user_now.date(),
-                    HabitLog.completed.is_(True),
+            done_ids = set(
+                (
+                    await db.execute(
+                        select(HabitLog.habit_id).where(
+                            HabitLog.habit_id.in_([h.id for h in habits]),
+                            HabitLog.log_date == user_now.date(),
+                            HabitLog.completed.is_(True),
+                        )
+                    )
                 )
-            )).scalars().all())
+                .scalars()
+                .all()
+            )
             missed = [h.title for h in habits if h.id not in done_ids]
             if missed:
                 return True, {"missed_count": len(missed), "habits": missed}
-            return False, {"missed_count": 0}
+            return False, {"missed_count": 0, "reason": "All habits completed today"}
 
         return False, {"reason": f"Unsupported trigger_type '{rule.trigger_type}'"}
 
@@ -144,11 +266,31 @@ class AutomationRunnerService:
         rule: AutomationRule,
         user: Optional[User] = None,
         manual: bool = False,
+        dry_run: bool = False,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Execute a single automation rule's real handler and record AutomationTriggerLog."""
         now_utc = datetime.now(timezone.utc)
         user_now, tz_str = _get_user_now(user)
         user_id = rule.user_id
+
+        # Check idempotency key deduplication on persisted trigger logs
+        if idempotency_key and not dry_run:
+            dup = (
+                await db.execute(
+                    select(AutomationTriggerLog).where(
+                        AutomationTriggerLog.automation_rule_id == rule.id,
+                        AutomationTriggerLog.idempotency_key == idempotency_key,
+                    )
+                )
+            ).scalar_one_or_none()
+            if dup:
+                return {
+                    "rule_id": str(rule.id),
+                    "rule_name": rule.name,
+                    "triggered": False,
+                    "deduplicated": True,
+                    "reason": "Already executed for idempotency window.",
+                }
 
         should_run, cond_meta = await cls.evaluate_rule_condition(db, user, user_id, rule, force_manual=manual)
         if not should_run:
@@ -157,62 +299,74 @@ class AutomationRunnerService:
                 "rule_name": rule.name,
                 "triggered": False,
                 "reason": cond_meta.get("reason", "Condition not met"),
+                "dry_run": dry_run,
+            }
+
+        if dry_run:
+            return {
+                "rule_id": str(rule.id),
+                "rule_name": rule.name,
+                "triggered": True,
+                "dry_run": True,
+                "autonomy_level": rule.autonomy_level,
+                "projected_action": rule.action_type,
+                "condition_context": cond_meta,
             }
 
         output: Dict[str, Any] = dict(cond_meta)
         action_status = "success"
+        err_msg: Optional[str] = None
 
         try:
-            if rule.action_type == "generate_plan":
-                # Persist a genuine DailyPlan synthesized from real user tasks & existing calendar events
-                tasks = list((await db.execute(
-                    select(Task)
-                    .where(Task.user_id == user_id, Task.status.in_(["todo", "in_progress"]))
-                    .order_by(Task.due_date.asc().nulls_last())
-                    .limit(6)
-                )).scalars().all())
-                blocks = []
-                cursor_hour = 9
-                for t in tasks:
-                    dur_mins = max(15, min(t.estimated_minutes, 180))
-                    start_dt = datetime.combine(user_now.date(), time(hour=min(cursor_hour, 20), minute=0), tzinfo=user_now.tzinfo)
-                    end_dt = start_dt + timedelta(minutes=dur_mins)
-                    blocks.append({
-                        "task_id": str(t.id),
-                        "title": t.title,
-                        "priority": t.priority,
-                        "start": start_dt.strftime("%H:%M"),
-                        "end": end_dt.strftime("%H:%M"),
-                        "minutes": dur_mins,
-                    })
-                    cursor_hour = min(21, cursor_hour + max(1, (dur_mins + 45) // 60))
-
-                plan = DailyPlan(
-                    user_id=user_id,
-                    plan_date=user_now.date(),
-                    summary=f"Scheduled {len(blocks)} task block(s) for {user_now.date().isoformat()} ({tz_str}).",
-                    schedule_blocks=blocks,
-                    ai_insights={"generated_by": f"automation:{rule.id}", "task_count": len(tasks)},
-                    status="active",
+            # Level 1 = Suggest only (no direct entity mutation)
+            if rule.autonomy_level == 1 and rule.action_type in ("generate_plan", "reschedule_suggest", "create_task"):
+                db.add(
+                    Notification(
+                        user_id=user_id,
+                        title=f"Suggestion ({rule.name})",
+                        message=f"Trigger matched. Action '{rule.action_type}' held for manual confirmation (Autonomy Level 1).",
+                        category="insight",
+                        action_url="/automations",
+                    )
                 )
-                db.add(plan)
-                await db.flush()
-                output["daily_plan_id"] = str(plan.id)
-                output["scheduled_blocks"] = len(blocks)
+                output["autonomy_mode"] = "suggest_only"
+            elif rule.action_type == "generate_plan":
+                if user is None:
+                    from sqlalchemy.orm import selectinload
 
-                db.add(Notification(
-                    user_id=user_id,
-                    title=f"Daily Plan Created: {rule.name}",
-                    message=plan.summary,
-                    category="insight",
-                    action_url="/planner",
-                ))
-
+                    user = (
+                        await db.execute(
+                            select(User)
+                            .where(User.id == user_id)
+                            .options(selectinload(User.profile), selectinload(User.preferences))
+                        )
+                    ).scalar_one_or_none()
+                plan_data = await PlannerService.generate_plan(
+                    db=db,
+                    user=user,
+                    start_date=user_now.date(),
+                    horizon_days=1,
+                    persist_daily_plan=True,
+                )
+                output["daily_plan_id"] = plan_data.get("plan_id")
+                output["scheduled_blocks"] = len(plan_data.get("scheduled_blocks", []))
+                db.add(
+                    Notification(
+                        user_id=user_id,
+                        title=f"Daily Plan Created: {rule.name}",
+                        message=plan_data.get("summary", "Daily plan prepared."),
+                        category="insight",
+                        action_url="/planner",
+                    )
+                )
             elif rule.action_type == "daily_review":
                 all_tasks = list((await db.execute(select(Task).where(Task.user_id == user_id))).scalars().all())
                 completed_today = [
-                    t for t in all_tasks
-                    if t.status == "completed" and t.completed_at and t.completed_at.astimezone(user_now.tzinfo).date() == user_now.date()
+                    t
+                    for t in all_tasks
+                    if t.status == "completed"
+                    and t.completed_at
+                    and t.completed_at.astimezone(user_now.tzinfo).date() == user_now.date()
                 ]
                 pending = [t for t in all_tasks if t.status in ("todo", "in_progress")]
                 overdue = [t for t in pending if t.due_date and t.due_date < now_utc]
@@ -223,26 +377,34 @@ class AutomationRunnerService:
                 output["completed_today"] = len(completed_today)
                 output["pending"] = len(pending)
                 output["overdue"] = len(overdue)
-
-                db.add(Notification(
-                    user_id=user_id,
-                    title=f"Daily Review: {rule.name}",
-                    message=summary,
-                    category="insight",
-                    action_url="/tasks",
-                ))
-
+                db.add(
+                    Notification(
+                        user_id=user_id,
+                        title=f"Daily Review: {rule.name}",
+                        message=summary,
+                        category="insight",
+                        action_url="/insights",
+                    )
+                )
             elif rule.action_type == "reschedule_suggest":
-                overdue_tasks = list((await db.execute(
-                    select(Task).where(
-                        Task.user_id == user_id,
-                        Task.status.in_(["todo", "in_progress"]),
-                        Task.due_date.is_not(None),
-                        Task.due_date < now_utc,
-                    ).limit(5)
-                )).scalars().all())
+                overdue_tasks = list(
+                    (
+                        await db.execute(
+                            select(Task).where(
+                                Task.user_id == user_id,
+                                Task.status.in_(["todo", "in_progress"]),
+                                Task.due_date.is_not(None),
+                                Task.due_date < now_utc,
+                            ).limit(5)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
                 if overdue_tasks:
-                    tomorrow_block_start = datetime.combine(user_now.date() + timedelta(days=1), time(hour=10, minute=0), tzinfo=timezone.utc)
+                    tomorrow_block_start = datetime.combine(
+                        user_now.date() + timedelta(days=1), time(hour=10, minute=0), tzinfo=timezone.utc
+                    )
                     proposed = [
                         {
                             "tool_name": "create_calendar_block",
@@ -264,45 +426,84 @@ class AutomationRunnerService:
                     )
                     output["transaction_plan_id"] = plan_dict["id"]
                     output["proposed_steps"] = len(proposed)
-                    db.add(Notification(
-                        user_id=user_id,
-                        title=f"Approval Needed: {rule.name}",
-                        message=f"Prepared reschedule proposal for {len(proposed)} overdue task(s).",
-                        category="agent_approval",
-                        action_url="/today",
-                    ))
+                    action_status = "awaiting_approval"
+                    db.add(
+                        Notification(
+                            user_id=user_id,
+                            title=f"Approval Needed: {rule.name}",
+                            message=f"Prepared reschedule proposal for {len(proposed)} overdue task(s).",
+                            category="agent_approval",
+                            action_url="/today",
+                        )
+                    )
                 else:
                     output["message"] = "No overdue tasks found to reschedule."
-
+            elif rule.action_type == "create_task":
+                task_title = (rule.action_config or {}).get("title") or f"Follow-up from {rule.name}"
+                if rule.autonomy_level >= 3 or rule.requires_approval:
+                    plan_dict = await ShadowExecutionService.simulate_plan(
+                        db=db,
+                        user_id=user_id,
+                        intent_summary=f"Automation task ({rule.name}): {task_title}",
+                        proposed_tool_calls=[
+                            {"tool_name": "create_task", "args": {"title": task_title, "priority": "medium"}}
+                        ],
+                        auto_approve_if_safe=False,
+                    )
+                    output["transaction_plan_id"] = plan_dict["id"]
+                    action_status = "awaiting_approval"
+                else:
+                    t = Task(user_id=user_id, title=task_title[:255], priority="medium", created_by_agent=f"automation:{rule.name}")
+                    db.add(t)
+                    await db.flush()
+                    output["created_task_id"] = str(t.id)
             else:
                 msg = (rule.action_config or {}).get("message") or f"Triggered rule '{rule.name}'."
                 if cond_meta.get("tasks"):
                     msg = f"{msg} Affected: {', '.join(cond_meta['tasks'][:3])}"
                 elif cond_meta.get("habits"):
                     msg = f"{msg} Pending habits: {', '.join(cond_meta['habits'][:3])}"
-                db.add(Notification(
-                    user_id=user_id,
-                    title=rule.name,
-                    message=msg,
-                    category="reminder",
-                    action_url="/today",
-                ))
+                db.add(
+                    Notification(
+                        user_id=user_id,
+                        title=rule.name,
+                        message=msg,
+                        category="reminder",
+                        action_url="/today",
+                    )
+                )
                 output["notified"] = True
 
             rule.last_triggered_at = now_utc
+            rule.retry_count = 0
+            rule.next_run_at = compute_next_run_at(rule, user)
 
         except Exception as exc:
-            action_status = "failed"
-            output["error"] = str(exc)
+            err_msg = str(exc)
+            rule.retry_count = int(rule.retry_count or 0) + 1
+            if rule.retry_count >= int(rule.max_retries or 3):
+                action_status = "dead_letter"
+                rule.next_run_at = None
+            else:
+                action_status = "failed"
+                backoff_minutes = min(60, 2 ** rule.retry_count)
+                rule.next_run_at = now_utc + timedelta(minutes=backoff_minutes)
+            output["error"] = err_msg
+            output["retry_count"] = rule.retry_count
 
-        db.add(AutomationTriggerLog(
-            automation_rule_id=rule.id,
-            user_id=user_id,
-            trigger_event="manual" if manual else rule.trigger_type,
-            status=action_status,
-            output_summary=output,
-            executed_at=now_utc,
-        ))
+        db.add(
+            AutomationTriggerLog(
+                automation_rule_id=rule.id,
+                user_id=user_id,
+                trigger_event="manual" if manual else rule.trigger_type,
+                status=action_status,
+                idempotency_key=idempotency_key,
+                attempt=max(1, int(rule.retry_count or 1)),
+                error_message=err_msg,
+                output_summary=output,
+                executed_at=now_utc,
+            )
+        )
         await db.commit()
 
         return {
@@ -313,6 +514,7 @@ class AutomationRunnerService:
             "action_type": rule.action_type,
             "status": action_status,
             "output": output,
+            "next_run_at": rule.next_run_at.isoformat() if rule.next_run_at else None,
             "executed_at": now_utc.isoformat(),
         }
 
@@ -323,23 +525,40 @@ class AutomationRunnerService:
         user_id: uuid.UUID,
         user: Optional[User] = None,
     ) -> List[Dict[str, Any]]:
-        """Evaluate all active automation rules for a given user."""
         if user is None:
             from sqlalchemy.orm import selectinload
-            user = (await db.execute(
-                select(User).where(User.id == user_id).options(selectinload(User.preferences))
-            )).scalar_one_or_none()
 
-        rules = list((await db.execute(
-            select(AutomationRule).where(
-                AutomationRule.user_id == user_id,
-                AutomationRule.is_active.is_(True),
+            user = (
+                await db.execute(
+                    select(User)
+                    .where(User.id == user_id)
+                    .options(selectinload(User.profile), selectinload(User.preferences))
+                )
+            ).scalar_one_or_none()
+
+        rules = list(
+            (
+                await db.execute(
+                    select(AutomationRule).where(
+                        AutomationRule.user_id == user_id,
+                        AutomationRule.is_active.is_(True),
+                    )
+                )
             )
-        )).scalars().all())
+            .scalars()
+            .all()
+        )
 
         results = []
+        worker_id = f"user-eval-{uuid.uuid4().hex[:8]}"
         for rule in rules:
-            res = await cls.execute_rule(db, rule, user=user, manual=False)
-            if res.get("triggered"):
-                results.append(res)
+            locked = await cls.acquire_lease(db, rule.id, worker_id)
+            if not locked:
+                continue
+            try:
+                res = await cls.execute_rule(db, rule, user=user, manual=False)
+                if res.get("triggered"):
+                    results.append(res)
+            finally:
+                await cls.release_lease(db, rule.id, worker_id)
         return results

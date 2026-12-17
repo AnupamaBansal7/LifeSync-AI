@@ -77,7 +77,12 @@ class PlannerService:
 
     @classmethod
     def _user_tz(cls, user: User) -> tzinfo:
-        tz_name = user.preferences.timezone if user.preferences and user.preferences.timezone else "UTC"
+        tz_name = "UTC"
+        try:
+            if user and user.preferences and user.preferences.timezone:
+                tz_name = user.preferences.timezone
+        except Exception:
+            tz_name = "UTC"
         if tz_name.upper() == "UTC":
             return timezone.utc
         try:

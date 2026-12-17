@@ -11,7 +11,7 @@ from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.automation import AutomationRule, AutomationTriggerLog, Notification
 from app.models.user import User
-from app.services.automation_runner import AutomationRunnerService
+from app.services.automation_runner import AutomationRunnerService, compute_next_run_at
 
 router = APIRouter(prefix="/automations", tags=["Automations & Workflows"])
 
@@ -21,8 +21,10 @@ class AutomationRuleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     trigger_type: str = Field(default="schedule", pattern="^(schedule|task_overdue|habit_missed|deadline_approaching)$")
     trigger_config: Dict[str, Any] = Field(default_factory=dict)
-    action_type: str = Field(default="notify", pattern="^(notify|generate_plan|reschedule_suggest|daily_review)$")
+    conditions: Dict[str, Any] = Field(default_factory=dict)
+    action_type: str = Field(default="notify", pattern="^(notify|generate_plan|reschedule_suggest|daily_review|create_task)$")
     action_config: Dict[str, Any] = Field(default_factory=dict)
+    autonomy_level: int = Field(default=3, ge=1, le=3)
     requires_approval: bool = True
     is_active: bool = True
 
@@ -31,8 +33,10 @@ class AutomationRuleUpdate(BaseModel):
     name: Optional[str] = None
     trigger_type: Optional[str] = None
     trigger_config: Optional[Dict[str, Any]] = None
+    conditions: Optional[Dict[str, Any]] = None
     action_type: Optional[str] = None
     action_config: Optional[Dict[str, Any]] = None
+    autonomy_level: Optional[int] = Field(default=None, ge=1, le=3)
     requires_approval: Optional[bool] = None
     is_active: Optional[bool] = None
 
@@ -43,10 +47,15 @@ class AutomationRuleOut(BaseModel):
     name: str
     trigger_type: str
     trigger_config: Dict[str, Any]
+    conditions: Dict[str, Any] = {}
     action_type: str
     action_config: Dict[str, Any]
+    autonomy_level: int = 3
     requires_approval: bool
     is_active: bool
+    next_run_at: Optional[datetime] = None
+    retry_count: int = 0
+    max_retries: int = 3
     last_triggered_at: Optional[datetime]
     created_at: datetime
     updated_at: datetime
@@ -64,6 +73,8 @@ class AutomationTriggerLogOut(BaseModel):
     automation_rule_id: uuid.UUID
     trigger_event: str
     status: str
+    attempt: int = 1
+    error_message: Optional[str] = None
     output_summary: Dict[str, Any]
     executed_at: datetime
 
@@ -172,11 +183,14 @@ async def create_automation(
         name=payload.name,
         trigger_type=payload.trigger_type,
         trigger_config=payload.trigger_config,
+        conditions=payload.conditions,
         action_type=payload.action_type,
         action_config=payload.action_config,
+        autonomy_level=payload.autonomy_level,
         requires_approval=payload.requires_approval,
         is_active=payload.is_active,
     )
+    rule.next_run_at = compute_next_run_at(rule, current_user)
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
@@ -239,9 +253,42 @@ async def trigger_automation_manually(
 
     result = await AutomationRunnerService.execute_rule(db, rule, user=current_user, manual=True)
     return {
-        "status": "triggered_successfully" if result["status"] == "success" else "failed",
+        "status": "triggered_successfully" if result["status"] in ("success", "awaiting_approval") else "failed",
         **result,
     }
+
+
+@router.post("/{rule_id}/dry-run")
+async def dry_run_automation(
+    rule_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Evaluate trigger & filter conditions without persisting logs or mutating domain data."""
+    res = await db.execute(
+        select(AutomationRule).where(AutomationRule.id == rule_id, AutomationRule.user_id == current_user.id)
+    )
+    rule = res.scalar_one_or_none()
+    if not rule:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Automation rule not found")
+    return await AutomationRunnerService.execute_rule(db, rule, user=current_user, manual=False, dry_run=True)
+
+
+@router.post("/{rule_id}/retry")
+async def retry_automation_rule(
+    rule_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reset retry counter cleanly and execute the automation rule now."""
+    res = await db.execute(
+        select(AutomationRule).where(AutomationRule.id == rule_id, AutomationRule.user_id == current_user.id)
+    )
+    rule = res.scalar_one_or_none()
+    if not rule:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Automation rule not found")
+    rule.retry_count = 0
+    return await AutomationRunnerService.execute_rule(db, rule, user=current_user, manual=True)
 
 
 @router.post("/parse-natural-language")
