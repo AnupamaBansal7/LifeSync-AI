@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.security import decrypt_secret, encrypt_secret
 from app.models.productivity import Task
 from app.models.user import UserIntegration
 
@@ -63,11 +64,11 @@ DEFAULT_MICROSOFT_SCOPES = [
 
 class IntegrationsService:
     @staticmethod
-    def get_google_auth_url(state: str) -> str:
-        client_id = settings.GOOGLE_CLIENT_ID or "lifesync-dev-client-id"
+    def get_google_auth_url(state: str, code_challenge: Optional[str] = None) -> str:
+        client_id = settings.GOOGLE_CLIENT_ID
         redirect_uri = settings.GOOGLE_REDIRECT_URI
         scope_str = "%20".join(DEFAULT_GOOGLE_SCOPES)
-        return (
+        url = (
             f"{GOOGLE_AUTH_URL}?client_id={client_id}"
             f"&redirect_uri={redirect_uri}"
             f"&response_type=code"
@@ -76,6 +77,9 @@ class IntegrationsService:
             f"&prompt=consent"
             f"&state={state}"
         )
+        if code_challenge:
+            url += f"&code_challenge={code_challenge}&code_challenge_method=S256"
+        return url
 
     @staticmethod
     async def get_or_create_integration(
@@ -106,37 +110,40 @@ class IntegrationsService:
         db: AsyncSession,
         user_id: uuid.UUID,
         code: str,
+        code_verifier: Optional[str] = None,
     ) -> Dict[str, Any]:
         integration = await IntegrationsService.get_or_create_integration(db, user_id, "google")
 
-        # In dev mode if no client secret is set or sandbox testing
-        if not settings.GOOGLE_CLIENT_SECRET or settings.GOOGLE_CLIENT_SECRET == "dev-secret":
-            integration.status = "connected"
-            integration.account_email = "connected-user@gmail.com"
-            integration.access_token = f"mock-token-{code[:12]}"
-            integration.refresh_token = "mock-refresh-token"
-            integration.scopes = DEFAULT_GOOGLE_SCOPES
-            integration.token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
-            integration.last_synced_at = datetime.now(timezone.utc)
-            await db.commit()
-            return {
-                "success": True,
-                "service": "google",
-                "email": integration.account_email,
-                "message": "Connected in development mode.",
-            }
+        if not settings.GOOGLE_CLIENT_SECRET or not settings.GOOGLE_CLIENT_ID:
+            if not settings.is_production and settings.ALLOW_DEV_MOCKS:
+                integration.status = "connected"
+                integration.account_email = "connected-user@gmail.com"
+                integration.access_token = encrypt_secret(f"mock-token-{code[:12]}")
+                integration.refresh_token = encrypt_secret("mock-refresh-token")
+                integration.scopes = DEFAULT_GOOGLE_SCOPES
+                integration.token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+                integration.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {
+                    "success": True,
+                    "service": "google",
+                    "email": integration.account_email,
+                    "message": "Connected in explicit dev-mock mode.",
+                }
+            return {"success": False, "error": "Google OAuth client credentials are not configured."}
+
+        token_payload = {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "client_secret": settings.GOOGLE_CLIENT_SECRET,
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+        }
+        if code_verifier:
+            token_payload["code_verifier"] = code_verifier
 
         async with httpx.AsyncClient(timeout=15.0) as client:
-            token_resp = await client.post(
-                GOOGLE_TOKEN_URL,
-                data={
-                    "client_id": settings.GOOGLE_CLIENT_ID,
-                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                    "code": code,
-                    "grant_type": "authorization_code",
-                    "redirect_uri": settings.GOOGLE_REDIRECT_URI,
-                },
-            )
+            token_resp = await client.post(GOOGLE_TOKEN_URL, data=token_payload)
             if token_resp.status_code != 200:
                 integration.status = "error"
                 await db.commit()
@@ -155,9 +162,9 @@ class IntegrationsService:
 
             integration.status = "connected"
             integration.account_email = user_email or "google-user@gmail.com"
-            integration.access_token = access_token
+            integration.access_token = encrypt_secret(access_token)
             if refresh_token:
-                integration.refresh_token = refresh_token
+                integration.refresh_token = encrypt_secret(refresh_token)
             integration.token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
             integration.scopes = DEFAULT_GOOGLE_SCOPES
             integration.last_synced_at = datetime.now(timezone.utc)
@@ -198,7 +205,7 @@ class IntegrationsService:
         user_id: uuid.UUID,
     ) -> Optional[str]:
         if db is None:
-            return "mock-token-simulation"
+            return None
 
         stmt = select(UserIntegration).where(
             UserIntegration.user_id == user_id,
@@ -208,12 +215,16 @@ class IntegrationsService:
         res = await db.execute(stmt)
         record = res.scalar_one_or_none()
         if not record or not record.access_token:
-            return "mock-token-simulation"
+            return None
 
+        decrypted_access = decrypt_secret(record.access_token)
+        decrypted_refresh = decrypt_secret(record.refresh_token)
+        if not decrypted_access:
+            return None
 
         # Check if refresh is needed
-        if record.token_expires_at and record.token_expires_at < datetime.now(timezone.utc) and record.refresh_token:
-            if settings.GOOGLE_CLIENT_SECRET:
+        if record.token_expires_at and record.token_expires_at < datetime.now(timezone.utc) and decrypted_refresh:
+            if settings.GOOGLE_CLIENT_SECRET and not decrypted_access.startswith("mock-token"):
                 try:
                     async with httpx.AsyncClient(timeout=10.0) as client:
                         resp = await client.post(
@@ -221,21 +232,26 @@ class IntegrationsService:
                             data={
                                 "client_id": settings.GOOGLE_CLIENT_ID,
                                 "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                                "refresh_token": record.refresh_token,
+                                "refresh_token": decrypted_refresh,
                                 "grant_type": "refresh_token",
                             },
                         )
                         if resp.status_code == 200:
                             data = resp.json()
-                            record.access_token = data["access_token"]
+                            decrypted_access = data["access_token"]
+                            record.access_token = encrypt_secret(decrypted_access)
                             record.token_expires_at = datetime.now(timezone.utc) + timedelta(
                                 seconds=data.get("expires_in", 3600)
                             )
                             await db.commit()
+                        else:
+                            record.status = "error"
+                            await db.commit()
+                            return None
                 except Exception:
-                    pass
+                    return None
 
-        return record.access_token
+        return decrypted_access
 
     # =========================================================================
     # GMAIL CAPABILITIES
@@ -874,11 +890,11 @@ class IntegrationsService:
     # MICROSOFT OUTLOOK & GRAPH API INTEGRATION
     # ==========================================
     @staticmethod
-    def get_microsoft_auth_url(state: str) -> str:
-        client_id = getattr(settings, "MICROSOFT_CLIENT_ID", "") or "lifesync-dev-microsoft-id"
+    def get_microsoft_auth_url(state: str, code_challenge: Optional[str] = None) -> str:
+        client_id = getattr(settings, "MICROSOFT_CLIENT_ID", "")
         redirect_uri = getattr(settings, "MICROSOFT_REDIRECT_URI", "http://localhost:5173/integrations/callback")
         scope_str = "%20".join(DEFAULT_MICROSOFT_SCOPES)
-        return (
+        url = (
             f"{MICROSOFT_AUTH_URL}?client_id={client_id}"
             f"&response_type=code"
             f"&redirect_uri={redirect_uri}"
@@ -886,46 +902,53 @@ class IntegrationsService:
             f"&scope={scope_str}"
             f"&state={state}"
         )
+        if code_challenge:
+            url += f"&code_challenge={code_challenge}&code_challenge_method=S256"
+        return url
 
     @staticmethod
     async def exchange_microsoft_code(
         db: AsyncSession,
         user_id: uuid.UUID,
         code: str,
+        code_verifier: Optional[str] = None,
     ) -> Dict[str, Any]:
         integration = await IntegrationsService.get_or_create_integration(db, user_id, "microsoft")
         client_secret = getattr(settings, "MICROSOFT_CLIENT_SECRET", "")
         client_id = getattr(settings, "MICROSOFT_CLIENT_ID", "")
 
-        if not client_secret or client_secret == "dev-secret":
-            integration.status = "connected"
-            integration.account_email = "connected-user@outlook.com"
-            integration.access_token = f"mock-ms-token-{code[:12]}"
-            integration.refresh_token = "mock-ms-refresh-token"
-            integration.scopes = DEFAULT_MICROSOFT_SCOPES
-            integration.token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
-            integration.last_synced_at = datetime.now(timezone.utc)
-            await db.commit()
-            return {
-                "success": True,
-                "service": "microsoft",
-                "email": integration.account_email,
-                "message": "Connected in development mode.",
-            }
+        if not client_secret or not client_id:
+            if not settings.is_production and settings.ALLOW_DEV_MOCKS:
+                integration.status = "connected"
+                integration.account_email = "connected-user@outlook.com"
+                integration.access_token = encrypt_secret(f"mock-ms-token-{code[:12]}")
+                integration.refresh_token = encrypt_secret("mock-ms-refresh-token")
+                integration.scopes = DEFAULT_MICROSOFT_SCOPES
+                integration.token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+                integration.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {
+                    "success": True,
+                    "service": "microsoft",
+                    "email": integration.account_email,
+                    "message": "Connected in explicit dev-mock mode.",
+                }
+            return {"success": False, "error": "Microsoft OAuth client credentials are not configured."}
 
         redirect_uri = getattr(settings, "MICROSOFT_REDIRECT_URI", "http://localhost:5173/integrations/callback")
+        token_payload = {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+            "scope": " ".join(DEFAULT_MICROSOFT_SCOPES),
+        }
+        if code_verifier:
+            token_payload["code_verifier"] = code_verifier
+
         async with httpx.AsyncClient(timeout=15.0) as client:
-            token_resp = await client.post(
-                MICROSOFT_TOKEN_URL,
-                data={
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                    "code": code,
-                    "grant_type": "authorization_code",
-                    "redirect_uri": redirect_uri,
-                    "scope": " ".join(DEFAULT_MICROSOFT_SCOPES),
-                },
-            )
+            token_resp = await client.post(MICROSOFT_TOKEN_URL, data=token_payload)
             if token_resp.status_code != 200:
                 integration.status = "error"
                 await db.commit()
@@ -948,9 +971,9 @@ class IntegrationsService:
 
             integration.status = "connected"
             integration.account_email = user_email or "outlook-user@outlook.com"
-            integration.access_token = access_token
+            integration.access_token = encrypt_secret(access_token)
             if refresh_token:
-                integration.refresh_token = refresh_token
+                integration.refresh_token = encrypt_secret(refresh_token)
             integration.token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
             integration.scopes = DEFAULT_MICROSOFT_SCOPES
             integration.last_synced_at = datetime.now(timezone.utc)
@@ -960,7 +983,7 @@ class IntegrationsService:
     @staticmethod
     async def get_valid_microsoft_token(db: AsyncSession, user_id: uuid.UUID) -> Optional[str]:
         if db is None:
-            return "mock-ms-token-simulation"
+            return None
         stmt = select(UserIntegration).where(
             UserIntegration.user_id == user_id,
             UserIntegration.service == "microsoft",
@@ -971,12 +994,17 @@ class IntegrationsService:
         if not rec or not rec.access_token:
             return None
 
-        if rec.access_token.startswith("mock-ms-token"):
-            return rec.access_token
+        decrypted_access = decrypt_secret(rec.access_token)
+        decrypted_refresh = decrypt_secret(rec.refresh_token)
+        if not decrypted_access:
+            return None
+
+        if decrypted_access.startswith("mock-ms-token"):
+            return decrypted_access
 
         now = datetime.now(timezone.utc)
         if rec.token_expires_at and rec.token_expires_at <= now + timedelta(minutes=5):
-            if not rec.refresh_token:
+            if not decrypted_refresh:
                 return None
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
@@ -984,18 +1012,19 @@ class IntegrationsService:
                     data={
                         "client_id": getattr(settings, "MICROSOFT_CLIENT_ID", ""),
                         "client_secret": getattr(settings, "MICROSOFT_CLIENT_SECRET", ""),
-                        "refresh_token": rec.refresh_token,
+                        "refresh_token": decrypted_refresh,
                         "grant_type": "refresh_token",
                     },
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    rec.access_token = data.get("access_token")
+                    decrypted_access = data.get("access_token")
+                    rec.access_token = encrypt_secret(decrypted_access)
                     rec.token_expires_at = now + timedelta(seconds=data.get("expires_in", 3600))
                     await db.commit()
                 else:
                     return None
-        return rec.access_token
+        return decrypted_access
 
     # ==========================================
     # UNIFIED EMAIL WORKSPACE ENGINE

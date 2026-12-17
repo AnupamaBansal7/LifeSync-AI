@@ -2,14 +2,18 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+import httpx
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.authorization import is_safe_redirect_url
 from app.core.config import settings
+from app.core.security import generate_pkce_pair, sign_oauth_state, verify_oauth_state
 from app.db.session import get_db
 from app.models.user import User, UserIntegration
+from app.services.audit_service import record_audit_event
 from app.services.integrations_service import IntegrationsService
 
 
@@ -86,6 +90,18 @@ KNOWN_INTEGRATIONS = [
 ]
 
 
+async def _check_ollama_reachable() -> bool:
+    base = (getattr(settings, "LOCAL_LLM_BASE_URL", "http://localhost:11434/v1") or "").rstrip("/")
+    if not base:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=1.0) as client:
+            resp = await client.get(f"{base}/models")
+            return resp.status_code == 200
+    except Exception:
+        return False
+
+
 @router.get("", response_model=List[IntegrationStatusOut])
 async def list_integrations(
     current_user: User = Depends(get_current_user),
@@ -95,25 +111,34 @@ async def list_integrations(
     res = await db.execute(stmt)
     records = {r.service: r for r in res.scalars().all()}
 
+    ollama_online = await _check_ollama_reachable()
+
     output = []
     for ki in KNOWN_INTEGRATIONS:
         srv = ki["service"]
         rec = records.get(srv)
 
-        # Provider defaults
         if srv == "ollama":
-            current_status = "connected"
+            current_status = "connected" if ollama_online else "disconnected"
         elif srv == "openai_compatible":
-            has_key = bool(settings.OPENAI_API_KEY and len(settings.OPENAI_API_KEY) > 5)
+            has_key = bool(
+                settings.OPENAI_API_KEY
+                and len(settings.OPENAI_API_KEY.strip()) > 10
+                and "your-key" not in settings.OPENAI_API_KEY
+            )
             current_status = "connected" if has_key else "disconnected"
         else:
             current_status = rec.status if rec else "disconnected"
 
         auth_link = None
-        if srv == "google" and current_status != "connected":
-            auth_link = IntegrationsService.get_google_auth_url(state=str(current_user.id))
-        elif srv == "microsoft" and current_status != "connected":
-            auth_link = IntegrationsService.get_microsoft_auth_url(state=str(current_user.id))
+        if srv == "google" and current_status != "connected" and settings.GOOGLE_CLIENT_ID:
+            verifier, challenge = generate_pkce_pair()
+            signed = sign_oauth_state({"uid": str(current_user.id), "srv": "google", "cv": verifier})
+            auth_link = IntegrationsService.get_google_auth_url(state=signed, code_challenge=challenge)
+        elif srv == "microsoft" and current_status != "connected" and settings.MICROSOFT_CLIENT_ID:
+            verifier, challenge = generate_pkce_pair()
+            signed = sign_oauth_state({"uid": str(current_user.id), "srv": "microsoft", "cv": verifier})
+            auth_link = IntegrationsService.get_microsoft_auth_url(state=signed, code_challenge=challenge)
 
         output.append(
             IntegrationStatusOut(
@@ -137,7 +162,14 @@ async def list_integrations(
 async def get_google_auth_url(
     current_user: User = Depends(get_current_user),
 ):
-    url = IntegrationsService.get_google_auth_url(state=str(current_user.id))
+    if not settings.GOOGLE_CLIENT_ID or not is_safe_redirect_url(settings.GOOGLE_REDIRECT_URI):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google OAuth is not configured on this server.",
+        )
+    verifier, challenge = generate_pkce_pair()
+    signed = sign_oauth_state({"uid": str(current_user.id), "srv": "google", "cv": verifier})
+    url = IntegrationsService.get_google_auth_url(state=signed, code_challenge=challenge)
     return {"auth_url": url}
 
 
@@ -147,16 +179,32 @@ async def handle_google_oauth_callback(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    state_data = verify_oauth_state(payload.state or "")
+    if not state_data or state_data.get("uid") != str(current_user.id) or state_data.get("srv") != "google":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired OAuth state parameter.",
+        )
+
     result = await IntegrationsService.exchange_google_code(
         db=db,
         user_id=current_user.id,
         code=payload.code,
+        code_verifier=state_data.get("cv"),
     )
     if not result.get("success"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=result.get("error", "OAuth exchange failed"),
         )
+    await record_audit_event(
+        db,
+        action="integration.connected",
+        resource_type="user_integration",
+        user_id=current_user.id,
+        resource_id="google",
+    )
+    await db.commit()
     return result
 
 
@@ -164,7 +212,14 @@ async def handle_google_oauth_callback(
 async def get_microsoft_auth_url(
     current_user: User = Depends(get_current_user),
 ):
-    url = IntegrationsService.get_microsoft_auth_url(state=str(current_user.id))
+    if not settings.MICROSOFT_CLIENT_ID or not is_safe_redirect_url(settings.MICROSOFT_REDIRECT_URI):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Microsoft OAuth is not configured on this server.",
+        )
+    verifier, challenge = generate_pkce_pair()
+    signed = sign_oauth_state({"uid": str(current_user.id), "srv": "microsoft", "cv": verifier})
+    url = IntegrationsService.get_microsoft_auth_url(state=signed, code_challenge=challenge)
     return {"auth_url": url}
 
 
@@ -174,16 +229,32 @@ async def handle_microsoft_oauth_callback(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    state_data = verify_oauth_state(payload.state or "")
+    if not state_data or state_data.get("uid") != str(current_user.id) or state_data.get("srv") != "microsoft":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired OAuth state parameter.",
+        )
+
     result = await IntegrationsService.exchange_microsoft_code(
         db=db,
         user_id=current_user.id,
         code=payload.code,
+        code_verifier=state_data.get("cv"),
     )
     if not result.get("success"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=result.get("error", "Microsoft OAuth exchange failed"),
         )
+    await record_audit_event(
+        db,
+        action="integration.connected",
+        resource_type="user_integration",
+        user_id=current_user.id,
+        resource_id="microsoft",
+    )
+    await db.commit()
     return result
 
 
@@ -193,7 +264,13 @@ async def mock_connect(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Allows instant connection in dev mode without external OAuth redirects."""
+    """Development-only mock connection helper. Disabled unless APP_ENV=development and ALLOW_DEV_MOCKS=true."""
+    if settings.is_production or not settings.ALLOW_DEV_MOCKS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Simulated integration connections are disabled in this environment.",
+        )
+
     rec = await IntegrationsService.get_or_create_integration(db, current_user.id, payload.service)
     rec.status = "connected"
     rec.account_email = payload.account_email
@@ -211,6 +288,14 @@ async def disconnect_integration(
     db: AsyncSession = Depends(get_db),
 ):
     success = await IntegrationsService.disconnect(db, current_user.id, service)
+    await record_audit_event(
+        db,
+        action="integration.disconnected",
+        resource_type="user_integration",
+        user_id=current_user.id,
+        resource_id=service,
+    )
+    await db.commit()
     return {"success": success, "service": service, "status": "disconnected"}
 
 
@@ -220,10 +305,24 @@ async def sync_integration(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    rec = await IntegrationsService.get_or_create_integration(db, current_user.id, service)
-    rec.last_synced_at = datetime.now(timezone.utc)
+    stmt = select(UserIntegration).where(
+        UserIntegration.user_id == current_user.id,
+        UserIntegration.service == service,
+        UserIntegration.status == "connected",
+    )
+    rec = (await db.execute(stmt)).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{service.capitalize()} integration is not connected.",
+        )
+
     if service == "google":
-        await IntegrationsService.sync_google_tasks_with_db(db, current_user.id)
+        sync_res = await IntegrationsService.sync_google_tasks_with_db(db, current_user.id)
+        if not sync_res.get("success"):
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=sync_res.get("error", "Sync failed."))
+
+    rec.last_synced_at = datetime.now(timezone.utc)
     await db.commit()
     return {"success": True, "service": service, "last_synced_at": rec.last_synced_at.isoformat()}
 
@@ -246,12 +345,3 @@ async def get_google_calendar(
     db: AsyncSession = Depends(get_db),
 ):
     return await IntegrationsService.list_google_calendar_events(db, current_user.id, time_min=time_min, time_max=time_max)
-
-
-@router.get("/google/drive")
-async def get_google_drive(
-    q: str = "",
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return await IntegrationsService.search_drive_files(db, current_user.id, query=q)
