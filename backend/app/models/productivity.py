@@ -50,9 +50,14 @@ class Task(Base, UUIDTimestampMixin):
 
     priority: Mapped[str] = mapped_column(String(20), default="medium", index=True, nullable=False)  # low, medium, high, urgent
     status: Mapped[str] = mapped_column(String(24), default="todo", index=True, nullable=False)      # todo, in_progress, blocked, completed, cancelled
+    start_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
     estimated_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    actual_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    checklist: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     recurrence_rule: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    last_recurrence_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by_agent: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
 
@@ -106,6 +111,7 @@ class Goal(Base, UUIDTimestampMixin):
     category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     target_date: Mapped[Optional[date]] = mapped_column(Date, index=True, nullable=True)
     progress_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    progress_mode: Mapped[str] = mapped_column(String(20), default="auto", nullable=False)  # auto, manual
     status: Mapped[str] = mapped_column(String(24), default="active", index=True, nullable=False)  # active, paused, completed, archived
 
     milestones: Mapped[List["Milestone"]] = relationship(
@@ -133,14 +139,21 @@ class Habit(Base, UUIDTimestampMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
+    goal_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("goals.id", ondelete="SET NULL"), index=True, nullable=True
+    )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     role_context: Mapped[str] = mapped_column(String(50), default="personal", nullable=False)
     frequency: Mapped[str] = mapped_column(String(24), default="daily", nullable=False)  # daily, weekly, custom
     target_days_per_week: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
+    scheduled_weekdays: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)  # [0..6]
+    target_quantity: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    unit: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     reminder_time: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     current_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     longest_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     logs: Mapped[List["HabitLog"]] = relationship(
@@ -160,6 +173,8 @@ class HabitLog(Base, UUIDTimestampMixin):
     )
     log_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
     completed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="completed", nullable=False)  # completed, skipped, rest
+    quantity_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     habit: Mapped["Habit"] = relationship(back_populates="logs")

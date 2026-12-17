@@ -27,6 +27,7 @@ from app.models.workflow import WorkflowExecution, WorkflowStepExecution
 from app.models.shadow_execution import TransactionPlan, TransactionStep
 from app.models.intake import IntakeSession
 from app.models.inbox import InboxItem
+from app.models.focus import FocusSession, DomainEvent
 from app.models.security import RefreshSession, AuthActionToken, AuditLog
 
 __all__ = [
@@ -65,6 +66,8 @@ __all__ = [
     "TransactionStep",
     "IntakeSession",
     "InboxItem",
+    "FocusSession",
+    "DomainEvent",
     "RefreshSession",
     "AuthActionToken",
     "AuditLog",
