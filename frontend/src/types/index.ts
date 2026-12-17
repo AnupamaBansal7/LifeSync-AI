@@ -233,9 +233,38 @@ export interface Notification {
 
 export interface DashboardSummary {
   greeting: string;
+  user_name?: string;
+  local_date_label?: string;
   current_time_iso: string;
+  user_timezone?: string;
   active_role: string;
   productivity_score: number;
+  productivity_breakdown?: {
+    has_data: boolean;
+    task_completion_points: number;
+    habit_consistency_points: number;
+    overdue_penalty_points: number;
+    formula_note: string;
+  };
+  workload_capacity?: {
+    workday_minutes: number;
+    work_hours_start: string;
+    work_hours_end: string;
+    scheduled_event_minutes: number;
+    estimated_task_minutes: number;
+    remaining_capacity_minutes: number;
+    utilization_percent: number;
+    is_overcommitted: boolean;
+    overcommitment_minutes: number;
+  };
+  daily_briefing?: {
+    date_iso: string;
+    local_date_label: string;
+    summary: string;
+    highlights: string[];
+    recommendations: string[];
+    source: 'persisted_plan' | 'live_synthesis' | string;
+  };
   metrics: {
     total_tasks: number;
     completed_tasks: number;
@@ -247,6 +276,7 @@ export interface DashboardSummary {
     upcoming_events_count: number;
     pending_approvals_count: number;
     unread_notifications_count: number;
+    unread_emails_count?: number;
   };
   today_priorities: Array<{
     id: string;
@@ -255,6 +285,23 @@ export interface DashboardSummary {
     status: string;
     due_date?: string;
     estimated_minutes: number;
+    role_context: string;
+    goal_id?: string | null;
+    goal_title?: string | null;
+    is_blocked?: boolean;
+    priority_score?: number;
+    priority_reasons?: string[];
+  }>;
+  timeline_items?: Array<{
+    id: string;
+    item_type: 'event' | 'plan_block' | string;
+    title: string;
+    event_type: string;
+    start_time: string;
+    end_time: string;
+    is_locked: boolean;
+    editable: boolean;
+    has_conflict: boolean;
     role_context: string;
   }>;
   upcoming_events: Array<{
@@ -272,9 +319,41 @@ export interface DashboardSummary {
     title: string;
     progress_percent: number;
     horizon: string;
+    target_date?: string | null;
     milestones_count: number;
     completed_milestones: number;
   }>;
+  attention_items?: Array<{
+    kind: string;
+    entity_id: string;
+    title: string;
+    reason: string;
+    urgency: 'low' | 'medium' | 'high' | 'urgent' | string;
+    progress_percent?: number;
+    route: string;
+  }>;
+  action_center?: {
+    pending_transaction_plans: Array<{
+      id: string;
+      intent_summary: string;
+      status: string;
+      steps_count: number;
+      created_at: string;
+    }>;
+    pending_approvals: Array<{
+      id: string;
+      agent_name: string;
+      tool_name: string;
+      action_summary: string;
+      created_at: string;
+    }>;
+    failed_workflows: Array<{
+      id: string;
+      name: string;
+      error_message: string;
+      created_at: string;
+    }>;
+  };
   daily_plan: {
     summary: string;
     blocks: Array<{
@@ -284,8 +363,6 @@ export interface DashboardSummary {
     }>;
   };
   role_highlights: Record<string, any>;
-  user_name?: string;
-  user_timezone?: string;
   email_intelligence?: {
     unread_count: number;
     important_count: number;

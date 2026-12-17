@@ -47,4 +47,11 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.61s`; 3099 modules transformed with code-split lazy route chunks (`index` bundle reduced from `1,635.85 kB` to `622.07 kB`). |
 | **Frontend Linter** | `npm --prefix frontend run lint` (`oxlint`) | **PASSED (with warnings)** | `0 errors, 29 warnings` across 45 files. |
 
+### Phase 4 — Redesign the Today Dashboard (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `64 passed, 34 warnings in 11.26s` (includes 2 new PostgreSQL tests in `test_today_dashboard.py` validating workload capacity, explainable priority ranking, delayed milestone attention, AI Action Center, and empty honest state). |
+| **Frontend Vitest Suite** | `npm --prefix frontend run test` | **PASSED** | `4 passed (4)` in `src/App.test.tsx` (adds Today dashboard test for explainable priorities, capacity, habit undo, and inline plan approval). |
+| **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.98s`; `PersonalizedDashboard` chunk decreased from `565.94 kB` to `20.62 kB` (`AICore3D` lazy-loaded in Settings). |
+
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   Activity,
   Check,
@@ -13,6 +13,10 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { Role, User } from '../../types';
+
+const LazyAICore3D = lazy(() =>
+  import('../3d/AICore3D').then((m) => ({ default: m.AICore3D }))
+);
 
 interface SettingsViewProps {
   user: User | null;
@@ -103,6 +107,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [sessions, setSessions] = useState<any[]>([]);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [show3DCorePreview, setShow3DCorePreview] = useState<boolean>(
+    () => localStorage.getItem('lifesync_show_3d_core') === 'true'
+  );
 
   const fetchSessions = async () => {
     try {
@@ -404,6 +411,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
           </button>
+        </div>
+
+        {/* Optional 3D AI Core Personalization */}
+        <div className="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 backdrop-blur-xl space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
+                Optional 3D AI Core Visualization
+              </h3>
+              <p className="text-xs text-slate-400">
+                Lazy-loaded ambient WebGL core preview kept separate from your primary Today dashboard.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !show3DCorePreview;
+                setShow3DCorePreview(next);
+                localStorage.setItem('lifesync_show_3d_core', String(next));
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 hover:text-white transition cursor-pointer"
+            >
+              {show3DCorePreview ? 'Hide 3D Preview' : 'Enable 3D Core Preview'}
+            </button>
+          </div>
+          {show3DCorePreview && (
+            <div className="flex justify-center pt-2">
+              <Suspense fallback={<div className="text-xs text-slate-400">Loading 3D Core...</div>}>
+                <LazyAICore3D status="idle" size={180} />
+              </Suspense>
+            </div>
+          )}
         </div>
 
         {/* Data Portability & Security */}

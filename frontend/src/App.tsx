@@ -280,12 +280,22 @@ const AuthenticatedShell: React.FC = () => {
                         const nextStatus = currentStatus === 'completed' ? 'todo' : 'completed';
                         taskMutations.updateTask.mutate({ id: taskId, payload: { status: nextStatus } });
                       }}
-                      onLogHabit={async (id) => {
-                        await api.post(`/habits/${id}/log`, { completed: true });
+                      onLogHabit={async (id, completed = true) => {
+                        await api.post(`/habits/${id}/log`, { completed });
                         qc.invalidateQueries({ queryKey: ['habits'] });
                         qc.invalidateQueries({ queryKey: ['dashboard'] });
                       }}
                       onApproveAction={handleDecideApproval}
+                      onApproveTransactionPlan={async (planId, decision) => {
+                        await api.post(`/executions/plans/${planId}/${decision}`);
+                        await qc.invalidateQueries();
+                      }}
+                      onDeleteEvent={async (eventId) => {
+                        await api.delete(`/calendar/events/${eventId}`);
+                        qc.invalidateQueries({ queryKey: ['calendar'] });
+                        qc.invalidateQueries({ queryKey: ['dashboard'] });
+                      }}
+                      onQuickCapture={() => navigate('/inbox')}
                       onReprioritize={() => {
                         navigate('/assistant');
                         handleSendMessage('Plan my day around my calendar and priority tasks');
