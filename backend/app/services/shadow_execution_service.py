@@ -5,9 +5,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.ai.policy import AIActionPolicyGateway
 from app.ai.tools import get_tool
 from app.models.shadow_execution import TransactionPlan, TransactionStep
 from app.models.user import UserPreference
+from app.services.audit_service import record_audit_event
 
 
 class ShadowExecutionService:
@@ -48,17 +50,29 @@ class ShadowExecutionService:
             args = call.get("args") or call.get("parameters") or call.get("arguments") or {}
 
             tool = get_tool(tool_name)
-            if not tool:
+            policy_decision = await AIActionPolicyGateway.authorize_tool_call(
+                db=db,
+                user_id=user_id,
+                tool_name=tool_name,
+                args=args,
+                user_auto_approve_low_risk=auto_approve_if_safe,
+                tool_calls_in_turn=idx,
+                tool_obj=tool,
+            )
+            if not tool or not policy_decision.allowed:
+                reason = policy_decision.reason if not policy_decision.allowed else f"Unrecognized tool '{tool_name}'"
                 diff = {
-                    "action_summary": f"Execute unrecognized tool '{tool_name}'",
+                    "action_summary": f"Policy blocked '{tool_name}': {reason}",
                     "target_entity": tool_name,
                     "before_state": {},
-                    "after_state": args,
+                    "after_state": {"policy_blocked": reason},
                     "risk_level": "HIGH",
                     "reversibility": "IRREVERSIBLE",
                 }
                 reversibility = "IRREVERSIBLE"
                 risk_level = "HIGH"
+                all_low_risk = False
+                all_reversible = False
             else:
                 try:
                     diff = await tool.dry_run(db, user_id, args)
@@ -74,6 +88,8 @@ class ShadowExecutionService:
                     }
                 reversibility = diff.get("reversibility", getattr(tool, "reversibility", "REVERSIBLE"))
                 risk_level = diff.get("risk_level", getattr(tool, "risk_level", "low")).upper()
+                if policy_decision.risk_level == "HIGH":
+                    risk_level = "HIGH"
 
             if risk_level != "LOW":
                 all_low_risk = False
@@ -164,6 +180,22 @@ class ShadowExecutionService:
             if not tool:
                 step.status = "failed"
                 step.error_message = f"Tool '{step.tool_name}' not found in registry"
+                failed_count += 1
+                plan.status = "PARTIALLY_FAILED"
+                break
+
+            step_policy = await AIActionPolicyGateway.authorize_tool_call(
+                db=db,
+                user_id=user_id,
+                tool_name=step.tool_name,
+                args=step.params_json or {},
+                user_auto_approve_low_risk=True,
+                tool_calls_in_turn=0,
+                tool_obj=tool,
+            )
+            if not step_policy.allowed:
+                step.status = "failed"
+                step.error_message = step_policy.reason
                 failed_count += 1
                 plan.status = "PARTIALLY_FAILED"
                 break

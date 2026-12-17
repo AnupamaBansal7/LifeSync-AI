@@ -6,11 +6,9 @@ services:
     container_name: lifesync_prod_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-lifesync}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lifesync_secret}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-lifesync_db}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_prod_data:/var/lib/postgresql/data
     healthcheck:
@@ -23,8 +21,6 @@ services:
     image: redis:7-alpine
     container_name: lifesync_prod_redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
     volumes:
       - redis_prod_data:/data
     healthcheck:
@@ -39,11 +35,52 @@ services:
       dockerfile: Dockerfile
     container_name: lifesync_prod_backend
     restart: unless-stopped
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-lifesync}:${POSTGRES_PASSWORD:-lifesync_secret}@postgres:5432/${POSTGRES_DB:-lifesync_db}
-      DATABASE_URL_SYNC: postgresql+psycopg2://${POSTGRES_USER:-lifesync}:${POSTGRES_PASSWORD:-lifesync_secret}@postgres:5432/${POSTGRES_DB:-lifesync_db}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lifesync_db}
+      DATABASE_URL_SYNC: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lifesync_db}
       REDIS_URL: redis://redis:6379/0
-      SECRET_KEY: ${SECRET_KEY:-lifesync-super-secret-key-production-change-me}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in production}
+      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:-}
+      APP_ENV: production
+      DEBUG: "false"
+      ALLOW_DEV_MOCKS: "false"
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL must be set}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?ALLOWED_ORIGINS must be set}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
+      MICROSOFT_REDIRECT_URI: ${MICROSOFT_REDIRECT_URI:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    ports:
+      - "8000:8000"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: lifesync_prod_worker
+    restart: unless-stopped
+    command: arq app.workers.tasks.WorkerSettings
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lifesync_db}
+      DATABASE_URL_SYNC: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lifesync_db}
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in production}
       APP_ENV: production
       DEBUG: "false"
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -52,8 +89,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    ports:
-      - "8000:8000"
 
   frontend:
     build:
@@ -62,9 +97,11 @@ services:
     container_name: lifesync_prod_frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "80:80"
+      - "443:443"
 
 volumes:
   postgres_prod_data:
