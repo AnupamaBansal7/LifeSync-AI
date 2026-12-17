@@ -69,4 +69,11 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `68 passed, 63 warnings in 18.34s` (adds `test_domain_integration.py` covering circular dependency rejection, idempotent recurring tasks, Goal progress cascades, `DomainEvent` audit trail, Focus session refresh recovery + idempotent `/complete`, Habit rest-day streak preservation, and `.ics` calendar export). |
 | **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `5 passed (5)` in Vitest; Vite build exited 0 in `1.80s` (`FocusView` `9.49 kB`, `ProjectDetailView` `7.85 kB`); `oxlint` `0 errors`. |
 
+### Phase 7 — Persistent AI Assistant, Streaming, Memory & RAG (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Alembic Migration** | `cd backend; .venv\Scripts\alembic.exe upgrade head` | **PASSED** | Applied `c3d4e5f6a7b9_phase7_conversations_memory_rag.py` cleanly. |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `70 passed, 83 warnings in 32.22s` (adds `test_persistent_assistant_rag.py` covering conversation CRUD/archive/search/isolation, SSE `/chat/stream`, memory edit & disable toggle, SHA-256 chunk deduplication, and grounded citation search). |
+| **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `6 passed (6)` in Vitest; Vite build exited 0 in `1.61s` (`AIAssistantWorkspace` `15.71 kB`); `oxlint` `0 errors`. |
+
 

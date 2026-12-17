@@ -11,6 +11,7 @@ import { AuthScreen } from './app/routes/AuthScreen';
 import { AuthProvider } from './app/providers/AuthProvider';
 import { PersonalizedDashboard } from './components/dashboard/PersonalizedDashboard';
 import { InboxView } from './components/inbox/InboxView';
+import { AIAssistantWorkspace } from './components/assistant/AIAssistantWorkspace';
 import { api } from './lib/api';
 
 const ThemeTester: React.FC = () => {
@@ -254,5 +255,36 @@ describe('LifeSync AI 5.0 Frontend Core UI, Routing & Providers', () => {
     expect(screen.getByDisplayValue('Review FastAPI notes')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Convert'));
     await waitFor(() => expect(onConvert).toHaveBeenCalledTimes(1));
+  });
+
+  it('switches conversations and exposes Stop control in AIAssistantWorkspace', () => {
+    const onSelectConv = vi.fn();
+    const onStop = vi.fn();
+    render(
+      <AIAssistantWorkspace
+        chatHistory={[
+          { sender: 'user', content: 'Plan FastAPI study' },
+          { sender: 'assistant', content: 'Proposed 3 milestones.', intent: 'goal_planning' },
+        ]}
+        agentBusy={true}
+        onSendMessage={vi.fn()}
+        onStopGeneration={onStop}
+        pendingApprovals={[]}
+        onDecideApproval={vi.fn()}
+        activeRole="personal"
+        onSelectRole={vi.fn()}
+        availableRoles={['personal']}
+        conversations={[{ id: 'c-1', title: 'FastAPI Roadmap', active_role: 'personal' }]}
+        activeConversationId="c-1"
+        onSelectConversation={onSelectConv}
+      />
+    );
+
+    expect(screen.getByText('FastAPI Roadmap')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('FastAPI Roadmap'));
+    expect(onSelectConv).toHaveBeenCalledWith('c-1');
+    const stopButtons = screen.getAllByText('Stop');
+    fireEvent.click(stopButtons[0]);
+    expect(onStop).toHaveBeenCalledTimes(1);
   });
 });
