@@ -121,6 +121,12 @@ export interface Habit {
   longest_streak: number;
   is_active: boolean;
   completed_today?: boolean;
+  recent_history?: Array<{
+    date: string;
+    day: string;
+    completed: boolean;
+    is_today: boolean;
+  }>;
 }
 
 export interface CalendarEvent {

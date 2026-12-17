@@ -1,6 +1,7 @@
 import uuid
-from datetime import timedelta
-from typing import List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -160,6 +161,31 @@ async def update_milestone(
     return ms
 
 
+def _user_today(user: User) -> date:
+    tz_str = user.preferences.timezone if user.preferences and user.preferences.timezone else "UTC"
+    try:
+        return datetime.now(ZoneInfo(tz_str)).date()
+    except Exception:
+        return datetime.now(timezone.utc).date()
+
+
+def _serialize_habit(habit: Habit, logs: List[HabitLog], today_local: date) -> HabitOut:
+    done_dates = {l.log_date for l in logs if l.completed}
+    history = []
+    for offset in range(6, -1, -1):
+        d = today_local - timedelta(days=offset)
+        history.append({
+            "date": d.isoformat(),
+            "day": d.strftime("%a"),
+            "completed": d in done_dates,
+            "is_today": d == today_local,
+        })
+    out = HabitOut.model_validate(habit)
+    out.completed_today = today_local in done_dates
+    out.recent_history = history
+    return out
+
+
 # --- HABITS ---
 @router.get("/habits", response_model=List[HabitOut])
 async def list_habits(
@@ -167,11 +193,20 @@ async def list_habits(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(Habit).where(Habit.user_id == current_user.id, Habit.is_active.is_(True))
+    today_local = _user_today(current_user)
+    window_start = today_local - timedelta(days=7)
+    stmt = (
+        select(Habit)
+        .where(Habit.user_id == current_user.id, Habit.is_active.is_(True))
+        .options(selectinload(Habit.logs))
+    )
     if role_context and role_context != "all":
         stmt = stmt.where(Habit.role_context == role_context)
-    res = await db.execute(stmt.order_by(Habit.created_at.desc()))
-    return res.scalars().all()
+    habits = list((await db.execute(stmt.order_by(Habit.created_at.desc()))).scalars().all())
+    return [
+        _serialize_habit(h, [l for l in h.logs if l.log_date >= window_start], today_local)
+        for h in habits
+    ]
 
 
 @router.post("/habits", response_model=HabitOut, status_code=status.HTTP_201_CREATED)
@@ -180,11 +215,12 @@ async def create_habit(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    today_local = _user_today(current_user)
     habit = Habit(user_id=current_user.id, **payload.model_dump())
     db.add(habit)
     await db.commit()
     await db.refresh(habit)
-    return habit
+    return _serialize_habit(habit, [], today_local)
 
 
 @router.post("/habits/{habit_id}/log", response_model=HabitOut)
@@ -199,8 +235,11 @@ async def log_habit_checkin(
     if not habit:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Habit not found")
 
+    today_local = _user_today(current_user)
+    target_date = payload.log_date or today_local
+
     log_res = await db.execute(
-        select(HabitLog).where(HabitLog.habit_id == habit.id, HabitLog.log_date == payload.log_date)
+        select(HabitLog).where(HabitLog.habit_id == habit.id, HabitLog.log_date == target_date)
     )
     existing_log = log_res.scalar_one_or_none()
     if existing_log:
@@ -211,7 +250,7 @@ async def log_habit_checkin(
             HabitLog(
                 habit_id=habit.id,
                 user_id=current_user.id,
-                log_date=payload.log_date,
+                log_date=target_date,
                 completed=payload.completed,
                 notes=payload.notes,
             )
@@ -219,21 +258,28 @@ async def log_habit_checkin(
 
     await db.flush()
     all_logs_res = await db.execute(
-        select(HabitLog.log_date)
-        .where(HabitLog.habit_id == habit.id, HabitLog.completed.is_(True))
+        select(HabitLog)
+        .where(HabitLog.habit_id == habit.id)
         .order_by(HabitLog.log_date.desc())
     )
-    dates = list(all_logs_res.scalars().all())
+    all_logs = list(all_logs_res.scalars().all())
+    done_dates = {l.log_date for l in all_logs if l.completed}
+
+    # Consecutive streak anchored on today or yesterday (does not punish unlogged today before day ends)
     streak = 0
-    if dates:
-        cursor = dates[0]
-        date_set = set(dates)
-        while cursor in date_set:
-            streak += 1
-            cursor = cursor - timedelta(days=1)
+    if today_local in done_dates:
+        cursor = today_local
+    elif (today_local - timedelta(days=1)) in done_dates:
+        cursor = today_local - timedelta(days=1)
+    else:
+        cursor = None
+
+    while cursor is not None and cursor in done_dates:
+        streak += 1
+        cursor = cursor - timedelta(days=1)
 
     habit.current_streak = streak
     habit.longest_streak = max(habit.longest_streak, streak)
     await db.commit()
     await db.refresh(habit)
-    return habit
+    return _serialize_habit(habit, all_logs, today_local)

@@ -148,6 +148,8 @@ class HabitOut(BaseModel):
     current_streak: int
     longest_streak: int
     is_active: bool
+    completed_today: bool = False
+    recent_history: List[Dict[str, Any]] = []
     created_at: datetime
 
     model_config = {"from_attributes": True}

@@ -31,7 +31,22 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   const [reminderTime, setReminderTime] = useState('08:00');
   const [roleContext, setRoleContext] = useState(activeRole === 'all' ? 'personal' : activeRole);
 
-  const daysOfWeek = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  // Fallback local calendar calculation only when API omits recent_history
+  const buildLocal7DayWindow = () => {
+    const out: Array<{ date: string; day: string; completed: boolean; is_today: boolean }> = [];
+    const now = new Date();
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - offset);
+      out.push({
+        date: d.toISOString().slice(0, 10),
+        day: d.toLocaleDateString('en-US', { weekday: 'short' }),
+        completed: false,
+        is_today: offset === 0,
+      });
+    }
+    return out;
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,23 +146,30 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
 
               {/* Streaks & Consistency */}
               <div className="flex items-center gap-6 self-end sm:self-center">
-                {/* Visual 7-day indicators */}
+                {/* Real 7-day HabitLog history */}
                 <div className="hidden sm:flex items-center gap-1.5">
-                  {daysOfWeek.map((day, idx) => {
-                    const isToday = idx === 6; // visual mockup
-                    return (
-                      <div key={day} className="flex flex-col items-center gap-1">
-                        <span className="text-[9px] text-slate-500 font-mono">{day}</span>
-                        <div
-                          className={`w-3.5 h-3.5 rounded-md border ${
-                            isToday && habit.completed_today
-                              ? 'bg-amber-400 border-amber-300 shadow-sm'
-                              : 'bg-slate-950 border-slate-800'
-                          }`}
-                        />
-                      </div>
-                    );
-                  })}
+                  {(habit.recent_history && habit.recent_history.length > 0
+                    ? habit.recent_history
+                    : buildLocal7DayWindow().map((d) => ({
+                        ...d,
+                        completed: d.is_today ? Boolean(habit.completed_today) : false,
+                      }))
+                  ).map((entry) => (
+                    <div key={entry.date} className="flex flex-col items-center gap-1" title={`${entry.date}: ${entry.completed ? 'Completed' : 'Not logged'}`}>
+                      <span className={`text-[9px] font-mono ${entry.is_today ? 'text-amber-400 font-bold' : 'text-slate-500'}`}>
+                        {entry.day}
+                      </span>
+                      <div
+                        className={`w-3.5 h-3.5 rounded-md border ${
+                          entry.completed
+                            ? 'bg-amber-400 border-amber-300 shadow-sm'
+                            : entry.is_today
+                            ? 'bg-slate-900 border-slate-600'
+                            : 'bg-slate-950 border-slate-800'
+                        }`}
+                      />
+                    </div>
+                  ))}
                 </div>
 
                 <div className="flex items-center gap-4 text-right">
