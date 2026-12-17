@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.ai.policy import AIActionPolicyGateway
 from app.ai.tools import get_tool
 from app.models.ai_system import ActionApproval
 from app.models.workflow import WorkflowExecution, WorkflowStepExecution
@@ -106,8 +107,23 @@ class WorkflowEngineService:
             await db.commit()
             return {"status": "failed", "error": step.error}
 
+        policy = await AIActionPolicyGateway.authorize_tool_call(
+            db=db,
+            user_id=user_id,
+            tool_name=step.tool_name,
+            args=dict(step.input_payload or {}),
+            user_auto_approve_low_risk=True,
+            tool_obj=tool_obj,
+        )
+        if not policy.allowed:
+            step.status = "failed"
+            step.error = policy.reason
+            step.completed_at = datetime.now(timezone.utc)
+            await db.commit()
+            return {"status": "blocked", "error": policy.reason}
+
         # Check approval gate
-        if tool_obj.requires_approval:
+        if policy.requires_approval or tool_obj.requires_approval:
             approval = ActionApproval(
                 user_id=user_id,
                 agent_run_id=step.workflow_id,  # Linked to workflow execution

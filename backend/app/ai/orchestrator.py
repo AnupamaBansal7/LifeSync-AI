@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -11,6 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.ai.agents import ALL_AGENTS_MAP, get_agent_by_name
 from app.ai.memory_service import retrieve_relevant_memories, search_knowledge_docs, store_memory
+from app.ai.policy import AIActionPolicyGateway
 from app.ai.providers import ProviderRegistry
 from app.ai.tools import ALL_TOOLS, get_openai_tool_definitions, get_tool
 from app.ai.training import record_training_pair
@@ -29,6 +31,9 @@ from app.models.productivity import Goal, Habit, HabitLog, Milestone, Task, Task
 from app.models.user import User
 from app.services.integrations_service import IntegrationsService
 from app.services.shadow_execution_service import ShadowExecutionService
+
+
+logger = logging.getLogger(__name__)
 
 
 def detect_intent(query: str) -> str:
@@ -340,11 +345,21 @@ async def execute_approved_tool(
     tool_name: str,
     args: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Execute a registered tool securely against database services."""
+    """Execute a registered tool securely against database services after policy verification."""
     tool = get_tool(tool_name)
-    if tool:
-        return await tool.execute(db=db, user_id=user_id, args=args)
-    return {"status": "no_op", "error": f"Tool '{tool_name}' is not registered."}
+    if not tool:
+        return {"status": "no_op", "error": f"Tool '{tool_name}' is not registered."}
+    policy = await AIActionPolicyGateway.authorize_tool_call(
+        db=db,
+        user_id=user_id,
+        tool_name=tool_name,
+        args=args,
+        user_auto_approve_low_risk=True,
+        tool_obj=tool,
+    )
+    if not policy.allowed:
+        return {"status": "blocked", "error": policy.reason}
+    return await tool.execute(db=db, user_id=user_id, args=policy.sanitized_args or args)
 
 
 async def run_multi_agent_pipeline(
@@ -666,9 +681,15 @@ async def run_multi_agent_pipeline(
 
             for call in read_only_calls:
                 t_name = call.get("name")
+                t_args = call.get("arguments", {})
                 tool = get_tool(t_name)
-                if tool:
-                    await tool.execute(db=db, user_id=user.id, args=call.get("arguments", {}))
+                if not tool:
+                    continue
+                policy = await AIActionPolicyGateway.authorize_tool_call(
+                    db=db, user_id=user.id, tool_name=t_name, args=t_args, tool_obj=tool
+                )
+                if policy.allowed:
+                    await tool.execute(db=db, user_id=user.id, args=policy.sanitized_args or t_args)
 
             final_reply = (
                 f"**Shadow Execution Simulation Ready**\n\n"
@@ -678,14 +699,25 @@ async def run_multi_agent_pipeline(
             )
         else:
             executed_summaries = []
-            for call in read_only_calls:
+            for idx_call, call in enumerate(read_only_calls):
                 t_name = call.get("name")
                 t_args = call.get("arguments", {})
                 tool = get_tool(t_name)
                 if not tool:
                     continue
                 agent_name = _get_agent_for_tool(t_name)
-                res_tool = await tool.execute(db=db, user_id=user.id, args=t_args)
+                policy = await AIActionPolicyGateway.authorize_tool_call(
+                    db=db,
+                    user_id=user.id,
+                    tool_name=t_name,
+                    args=t_args,
+                    tool_calls_in_turn=idx_call,
+                    tool_obj=tool,
+                )
+                if not policy.allowed:
+                    res_tool = {"error": policy.reason}
+                else:
+                    res_tool = await tool.execute(db=db, user_id=user.id, args=policy.sanitized_args or t_args)
                 step_tool = AgentExecutionStep(
                     agent_run_id=agent_run.id,
                     step_order=step_counter,
@@ -1177,27 +1209,37 @@ async def run_multi_agent_pipeline(
                     tool_name="create_google_doc",
                     input_summary={"title": clean_title},
                     output_summary=doc_res,
-                    status="completed",
+                    status="completed" if doc_res.get("success") else "failed",
                 )
                 db.add(step_doc)
                 steps.append(step_doc)
                 step_counter += 1
 
-                doc_id = doc_res.get("document_id", f"doc-{uuid.uuid4().hex[:8]}")
-                doc_url = doc_res.get("document_url", f"https://docs.google.com/document/d/{doc_id}/edit")
-                doc_title = doc_res.get("title", clean_title)
+                if not doc_res.get("success"):
+                    err_msg = doc_res.get("error") or "Google Docs integration is not connected."
+                    final_reply = (
+                        f"**Document Agent — Google Docs Unavailable**\n\n"
+                        f"I attempted to create **{clean_title}**, but Google Docs returned: `{err_msg}`.\n\n"
+                        f"Connect Google Workspace in **Settings & Integrations** and retry."
+                    )
+                else:
+                    doc_id = doc_res.get("document_id", "")
+                    doc_url = doc_res.get("document_url") or (
+                        f"https://docs.google.com/document/d/{doc_id}/edit" if doc_id else ""
+                    )
+                    doc_title = doc_res.get("title", clean_title)
 
-                status_lead = "A Google Doc had not been generated yet, so I have created and formatted one for you now:" if is_query_check else "I have generated your Google Document:"
+                    status_lead = "A Google Doc had not been generated yet, so I have created and formatted one for you now:" if is_query_check else "I have generated your Google Document:"
 
-                final_reply = (
-                    f"**Document Agent — Google Doc Created Successfully**\n\n"
-                    f"{status_lead}\n\n"
-                    f"• **Title**: **{doc_title}**\n"
-                    f"• **Document ID**: `{doc_id}`\n"
-                    f"• **Drive Status**: Synced and available in your Google Drive workspace\n"
-                    f"• **Document Link**: [Open Google Doc]({doc_url})\n\n"
-                    f"The document includes formatted headers, executive summary, milestone trackers, and architecture notes."
-                )
+                    final_reply = (
+                        f"**Document Agent — Google Doc Created Successfully**\n\n"
+                        f"{status_lead}\n\n"
+                        f"• **Title**: **{doc_title}**\n"
+                        f"• **Document ID**: `{doc_id}`\n"
+                        f"• **Drive Status**: Synced and available in your Google Drive workspace\n"
+                        + (f"• **Document Link**: [Open Google Doc]({doc_url})\n\n" if doc_url else "\n")
+                        + "The document includes formatted headers, executive summary, milestone trackers, and architecture notes."
+                    )
 
         elif intent == "workspace_sheet":
             clean_title = re.sub(r"^(create\s+a\s+|create\s+|new\s+)?(google\s+sheet|spreadsheet)\s*(for|titled)?\s*", "", user_message, flags=re.I).strip() or "Budget and Expenses"
@@ -1859,15 +1901,23 @@ async def run_multi_agent_pipeline(
                             user_id=user.id,
                             args={"title": doc_title, "content": f"# {doc_title}\n\nCreated by LifeSync AI Document Agent for {user.full_name}."},
                         )
-                        doc_id = doc_res.get("document_id", f"doc-{uuid.uuid4().hex[:8]}")
-                        final_reply = (
-                            f"**Document Agent — Google Doc Generated**\n\n"
-                            f"I've generated the requested document for you:\n\n"
-                            f"• **Title**: **{doc_title}**\n"
-                            f"• **Document ID**: `{doc_id}`\n"
-                            f"• **Status**: Synced to Google Drive workspace\n\n"
-                            f"You can open and edit this document or ask me to draft additional sections."
-                        )
+                        if not doc_res.get("success"):
+                            err_msg = doc_res.get("error") or "Google Docs integration is not connected."
+                            final_reply = (
+                                f"**Document Agent — Google Docs Unavailable**\n\n"
+                                f"I couldn't generate **{doc_title}** because Google Docs is not connected (`{err_msg}`). "
+                                f"Connect Google Workspace in **Settings & Integrations** first."
+                            )
+                        else:
+                            doc_id = doc_res.get("document_id", "")
+                            final_reply = (
+                                f"**Document Agent — Google Doc Generated**\n\n"
+                                f"I've generated the requested document for you:\n\n"
+                                f"• **Title**: **{doc_title}**\n"
+                                f"• **Document ID**: `{doc_id}`\n"
+                                f"• **Status**: Synced to Google Drive workspace\n\n"
+                                f"You can open and edit this document or ask me to draft additional sections."
+                            )
                     elif any(w in q_low for w in ["task", "todo"]):
                         task_title = user_message.strip().strip("?.!")[:80]
                         new_t = Task(
@@ -1924,7 +1974,8 @@ async def run_multi_agent_pipeline(
     try:
         if "preferences" in user.__dict__ and user.preferences:
             has_opt_in = getattr(user.preferences, "training_data_opt_in", False)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Could not read user training opt-in preference: %s", exc)
         has_opt_in = False
 
     if has_opt_in:

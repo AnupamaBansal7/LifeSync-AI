@@ -94,6 +94,16 @@ class CreateGoalTool(BaseTool):
         if goal_id_str:
             try:
                 g_id = uuid.UUID(goal_id_str)
+                owned_goal = (
+                    await db.execute(select(Goal).where(Goal.id == g_id, Goal.user_id == user_id))
+                ).scalar_one_or_none()
+                if not owned_goal:
+                    return {
+                        "success": False,
+                        "restored_entity_id": str(g_id),
+                        "details": f"Goal '{g_id}' not found or unauthorized for rollback.",
+                        "error": "Goal not found or unauthorized.",
+                    }
                 await db.execute(delete(Milestone).where(Milestone.goal_id == g_id))
                 await db.execute(delete(Goal).where(Goal.id == g_id, Goal.user_id == user_id))
                 await db.commit()
