@@ -10,6 +10,7 @@ import { NotFoundPage } from './components/shared/NotFoundPage';
 import { AuthScreen } from './app/routes/AuthScreen';
 import { AuthProvider } from './app/providers/AuthProvider';
 import { PersonalizedDashboard } from './components/dashboard/PersonalizedDashboard';
+import { InboxView } from './components/inbox/InboxView';
 import { api } from './lib/api';
 
 const ThemeTester: React.FC = () => {
@@ -210,5 +211,48 @@ describe('LifeSync AI 5.0 Frontend Core UI, Routing & Providers', () => {
 
     fireEvent.click(screen.getByText('Approve'));
     expect(approvePlan).toHaveBeenCalledWith('plan-1', 'approve');
+  });
+
+  it('captures and triggers conversion in Universal Life Inbox view', async () => {
+    const onCapture = vi.fn().mockResolvedValue({});
+    const onConvert = vi.fn().mockResolvedValue({});
+    render(
+      <InboxView
+        items={[
+          {
+            id: 'inb-1',
+            raw_content: 'Review FastAPI notes before Friday',
+            source: 'web',
+            attachments: [],
+            status: 'ready_for_review',
+            proposed_entity_type: 'task',
+            extracted_payload: {
+              title: 'Review FastAPI notes',
+              priority: 'high',
+              estimated_minutes: 60,
+              confidence: 0.88,
+              classified_by: 'deterministic',
+            },
+            processing_history: [],
+            created_at: '2026-12-17T09:00:00Z',
+            updated_at: '2026-12-17T09:00:00Z',
+          },
+        ]}
+        isLoading={false}
+        isError={false}
+        activeRole="personal"
+        onRetryLoad={vi.fn()}
+        onCapture={onCapture}
+        onClassify={vi.fn()}
+        onUpdateItem={vi.fn()}
+        onConvert={onConvert}
+        onDelete={vi.fn()}
+        onNavigateTab={vi.fn()}
+      />
+    );
+
+    expect(screen.getByDisplayValue('Review FastAPI notes')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Convert'));
+    await waitFor(() => expect(onConvert).toHaveBeenCalledTimes(1));
   });
 });

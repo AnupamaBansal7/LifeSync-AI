@@ -54,4 +54,12 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Frontend Vitest Suite** | `npm --prefix frontend run test` | **PASSED** | `4 passed (4)` in `src/App.test.tsx` (adds Today dashboard test for explainable priorities, capacity, habit undo, and inline plan approval). |
 | **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.98s`; `PersonalizedDashboard` chunk decreased from `565.94 kB` to `20.62 kB` (`AICore3D` lazy-loaded in Settings). |
 
+### Phase 5 — Build the Universal Life Inbox (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Alembic Migration** | `cd backend; .venv\Scripts\alembic.exe upgrade head` | **PASSED** | Applied `a1b2c3d4e5f7_universal_inbox_items.py` cleanly. |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `66 passed, 45 warnings in 20.44s` (adds `test_universal_inbox.py`: natural-language extraction, editable review, idempotent conversion with 0 duplicates, tenant isolation, FK ownership, and failed LLM recovery). |
+| **Frontend Vitest Suite** | `npm --prefix frontend run test` | **PASSED** | `5 passed (5)` in `src/App.test.tsx`. |
+| **Frontend Build & Linter** | `npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | Vite build exited 0 in `1.64s` (`InboxView` chunk `11.33 kB`); `oxlint` `0 errors, 29 warnings`. |
+
 
