@@ -199,9 +199,25 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     setTriggerFeedback(null);
     try {
       const res = await onTriggerRule(ruleId);
-      setTriggerFeedback(`Automation executed successfully! Action: ${res.action_type}`);
+      setTriggerFeedback(`Automation executed (${res.status}). Action: ${res.action_type}`);
       fetchLogs();
       setTimeout(() => setTriggerFeedback(null), 4000);
+    } finally {
+      setTriggeringId(null);
+    }
+  };
+
+  const handleDryRun = async (ruleId: string) => {
+    setTriggeringId(ruleId);
+    setTriggerFeedback(null);
+    try {
+      const { data } = await api.post(`/automations/${ruleId}/dry-run`);
+      setTriggerFeedback(
+        data.triggered
+          ? `Dry run passed: condition matched -> would run '${data.projected_action}'`
+          : `Dry run skipped: ${data.reason}`
+      );
+      setTimeout(() => setTriggerFeedback(null), 5000);
     } finally {
       setTriggeringId(null);
     }
@@ -418,12 +434,21 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                             APPROVAL GATED
                           </span>
                         )}
+                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                          L{rule.autonomy_level || 3} AUTONOMY
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono">
                         <span>Trigger: {rule.trigger_type}</span>
                         <span>•</span>
                         <span>Action: {rule.action_type}</span>
+                        {rule.next_run_at && (
+                          <>
+                            <span>•</span>
+                            <span>Next: {new Date(rule.next_run_at).toLocaleTimeString()}</span>
+                          </>
+                        )}
                         {rule.last_triggered_at && (
                           <>
                             <span>•</span>
@@ -433,7 +458,16 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 self-end sm:self-center">
+                    <div className="flex items-center gap-2 self-end sm:self-center">
+                      <button
+                        type="button"
+                        disabled={triggeringId === rule.id}
+                        onClick={() => handleDryRun(rule.id)}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-white transition cursor-pointer"
+                        title="Preview trigger & conditions without side effects"
+                      >
+                        Dry Run
+                      </button>
                       <button
                         disabled={triggeringId === rule.id}
                         onClick={() => handleRunTest(rule.id)}
@@ -441,7 +475,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                         title="Execute rule immediately"
                       >
                         <Play className="w-3 h-3 text-indigo-400" />
-                        <span>{triggeringId === rule.id ? 'Running...' : 'Run Test'}</span>
+                        <span>{triggeringId === rule.id ? 'Running...' : 'Run Now'}</span>
                       </button>
 
                       <button

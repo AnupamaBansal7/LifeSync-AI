@@ -214,10 +214,14 @@ export interface AutomationRule {
   name: string;
   trigger_type: 'schedule' | 'task_overdue' | 'habit_missed' | 'deadline_approaching';
   trigger_config: Record<string, any>;
-  action_type: 'notify' | 'generate_plan' | 'reschedule_suggest' | 'daily_review';
+  conditions?: Record<string, any>;
+  action_type: 'notify' | 'generate_plan' | 'reschedule_suggest' | 'daily_review' | 'create_task';
   action_config: Record<string, any>;
+  autonomy_level?: number;
   requires_approval: boolean;
   is_active: boolean;
+  next_run_at?: string;
+  retry_count?: number;
   last_triggered_at?: string;
   created_at: string;
 }
