@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import confetti from 'canvas-confetti';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -40,7 +40,7 @@ import { FloatingAIPet } from './components/pet/FloatingAIPet';
 import { NotFoundPage } from './components/shared/NotFoundPage';
 import { RouteErrorBoundary } from './components/shared/RouteErrorBoundary';
 import { QuickCaptureModal } from './components/inbox/QuickCaptureModal';
-import { Card, SkeletonBlock } from './components/ui/Primitives';
+import { SkeletonBlock } from './components/ui/Primitives';
 import type { AICoreStatus } from './types';
 
 // Route-level code-split modules
@@ -48,6 +48,10 @@ const PersonalizedDashboard = lazy(() =>
   import('./components/dashboard/PersonalizedDashboard').then((m) => ({ default: m.PersonalizedDashboard }))
 );
 const InboxView = lazy(() => import('./components/inbox/InboxView').then((m) => ({ default: m.InboxView })));
+const FocusView = lazy(() => import('./components/focus/FocusView').then((m) => ({ default: m.FocusView })));
+const ProjectDetailView = lazy(() =>
+  import('./components/workspace/ProjectDetailView').then((m) => ({ default: m.ProjectDetailView }))
+);
 const TasksView = lazy(() => import('./components/tasks/TasksView').then((m) => ({ default: m.TasksView })));
 const MyWorkspaceView = lazy(() =>
   import('./components/workspace/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView }))
@@ -91,6 +95,20 @@ const RouteLoadingFallback: React.FC = () => (
     </div>
   </div>
 );
+
+const ProjectRouteSwitch: React.FC<any> = (props) => {
+  const { projectId } = useParams();
+  if (projectId) {
+    return (
+      <ProjectDetailView
+        projectId={projectId}
+        onBack={() => props.onNavigateTab('/projects')}
+        onNavigateTab={props.onNavigateTab}
+      />
+    );
+  }
+  return <MyWorkspaceView {...props} />;
+};
 
 const AuthenticatedShell: React.FC = () => {
   const { user, rolesCatalog, logout, reloadUser } = useAuth();
@@ -380,7 +398,7 @@ const AuthenticatedShell: React.FC = () => {
                 <Route
                   path="/projects/:projectId?"
                   element={
-                    <MyWorkspaceView
+                    <ProjectRouteSwitch
                       user={user}
                       rolesCatalog={rolesCatalog}
                       activeRole={activeRole}
@@ -432,12 +450,12 @@ const AuthenticatedShell: React.FC = () => {
                 <Route
                   path="/focus"
                   element={
-                    <Card className="space-y-3">
-                      <h2 className="text-lg font-semibold text-[var(--fg)]">Focus Mode</h2>
-                      <p className="text-xs text-[var(--fg-muted)]">
-                        Dedicated task-linked focus timer & session log rolls out in Phase 6. Select a task in Tasks to begin.
-                      </p>
-                    </Card>
+                    <FocusView
+                      tasks={tasksQ.data || []}
+                      onRefreshAll={async () => {
+                        await qc.invalidateQueries();
+                      }}
+                    />
                   }
                 />
                 <Route

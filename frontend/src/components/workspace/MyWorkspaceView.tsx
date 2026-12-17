@@ -297,7 +297,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                       </span>
                     )}
                   </div>
-                  <h4 className="font-bold text-base text-white">{proj.name}</h4>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-base text-white">{proj.name}</h4>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab(`/projects/${proj.id}`)}
+                      className="text-[11px] text-indigo-400 hover:underline font-medium cursor-pointer shrink-0"
+                    >
+                      Open Workspace →
+                    </button>
+                  </div>
                   {proj.description && (
                     <p className="text-xs text-slate-300 mt-1 leading-relaxed">
                       {proj.description}
