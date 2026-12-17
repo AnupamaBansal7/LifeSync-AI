@@ -10,6 +10,7 @@ from app.api.v1 import (
     email,
     executions,
     goals_habits,
+    inbox,
     intake,
     integrations,
     proactive,
@@ -24,6 +25,7 @@ api_router = APIRouter()
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(dashboard.router)
+api_router.include_router(inbox.router)
 api_router.include_router(tasks.router)
 api_router.include_router(goals_habits.router)
 api_router.include_router(calendar.router)
