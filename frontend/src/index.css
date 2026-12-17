@@ -63,10 +63,15 @@ html:not(.dark) .ls-shell header {
 
 html:not(.dark) .ls-shell .bg-slate-950,
 html:not(.dark) .ls-shell .bg-slate-950\/95,
+html:not(.dark) .ls-shell .bg-slate-950\/90,
 html:not(.dark) .ls-shell .bg-slate-950\/80,
 html:not(.dark) .ls-shell .bg-slate-950\/70,
 html:not(.dark) .ls-shell .bg-slate-950\/60,
-html:not(.dark) .ls-shell .bg-slate-950\/50 {
+html:not(.dark) .ls-shell .bg-slate-950\/50,
+html:not(.dark) .ls-shell .bg-slate-800,
+html:not(.dark) .ls-shell .bg-slate-800\/80,
+html:not(.dark) .ls-shell .bg-slate-800\/60,
+html:not(.dark) .ls-shell .bg-slate-800\/50 {
   background-color: var(--surface-elevated);
 }
 
@@ -88,7 +93,7 @@ html:not(.dark) .ls-shell .border-slate-700 {
   border-color: var(--border);
 }
 
-html:not(.dark) .ls-shell .text-white,
+html:not(.dark) .ls-shell .text-white:not([class*="bg-indigo-"]):not([class*="bg-purple-"]):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-cyan-"]):not([class*="from-indigo-"]):not([class*="from-purple-"]),
 html:not(.dark) .ls-shell .text-slate-100,
 html:not(.dark) .ls-shell .text-slate-200 {
   color: var(--fg);

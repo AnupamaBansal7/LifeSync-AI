@@ -92,6 +92,10 @@ class Settings(BaseSettings):
         errors: List[str] = []
         if self.SECRET_KEY in INSECURE_SECRET_KEYS or len(self.SECRET_KEY) < 32:
             errors.append("SECRET_KEY must be set to a strong >=32-char non-default value in production.")
+        if not self.INTEGRATION_ENCRYPTION_KEY or len(self.INTEGRATION_ENCRYPTION_KEY.strip()) < 16:
+            errors.append("INTEGRATION_ENCRYPTION_KEY must be set to a strong >=16-char value in production.")
+        if "lifesync_secret" in (self.DATABASE_URL or ""):
+            errors.append("DATABASE_URL must not use default development password 'lifesync_secret' in production.")
         if self.DEBUG:
             errors.append("DEBUG must be false in production.")
         if self.ALLOW_DEV_MOCKS:
