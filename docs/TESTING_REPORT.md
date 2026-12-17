@@ -89,4 +89,11 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `72 passed, 89 warnings in 30.59s` (adds `test_automations_reliable.py` verifying condition filtering, `/dry-run` preview, atomic `acquire_lease`/`release_lease`, `idempotency_key` deduplication, `PlannerService` daily plan creation, and `WorkerSettings` cron registry). Live Redis worker execution remains `UNVERIFIED` locally (Redis daemon not started). |
 | **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `6 passed (6)` in Vitest; Vite build exited 0 in `1.98s` (`AutomationsView` `26.71 kB`); `oxlint` `0 errors`. |
 
+### Phases 10 & 11 — Weekly Reviews, Workload Intelligence & Context Builder (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Alembic Migration** | `cd backend; .venv\Scripts\alembic.exe upgrade head` | **PASSED** | Applied `e5f6a7b8c9d1_phase10_weekly_reviews.py` cleanly. |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `73 passed, 97 warnings in 37.35s` (adds `test_reviews_and_context.py` verifying Weekly Review real metrics, underestimated duration evidence threshold, editable reflections, 7-day next-week plan rollout, and Project/Goal/Daily context builders + cross-user isolation). |
+| **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `6 passed (6)` in Vitest; Vite build exited 0 in `1.86s`; `oxlint` `0 errors`. |
+
 
