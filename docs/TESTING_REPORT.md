@@ -26,4 +26,11 @@ This log records **only actually executed commands** and observed outcomes. Unve
 
 ## 3. Cumulative Phase Test Log
 
-*(Updated at the completion of each implementation phase.)*
+### Phase 1 — Security & Deployment Hardening (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Alembic Migrations** | `cd backend; .venv\Scripts\alembic.exe upgrade head` | **PASSED** | Applied `e5a7c9d1f3b5` (`refresh_sessions`, `auth_action_tokens`, `audit_logs`, `users.is_email_verified`) and `f6b8d0e2a4c6` (`workflow_executions.retry_count`, `max_retries`). |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `60 passed, 23 warnings in 9.26s` (55 baseline + 5 new security tests in `test_security_boundaries.py` running against PostgreSQL). |
+| **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.51s`. |
+| **Live OAuth Exchange / Redis Cluster** | N/A | **UNVERIFIED / BLOCKED** | Google/Microsoft client secrets not populated locally; Redis rate-limit tested via in-memory fallback path. |
+
