@@ -35,6 +35,8 @@ def test_production_security_validation():
         APP_ENV="production",
         DEBUG=False,
         SECRET_KEY="a" * 64,
+        INTEGRATION_ENCRYPTION_KEY="k" * 32,
+        DATABASE_URL="postgresql+asyncpg://produser:StrongProdPass99!@db.internal:5432/lifesync_prod",
         ALLOW_DEV_MOCKS=False,
         ALLOWED_ORIGINS=["https://app.lifesync.example"],
     )
