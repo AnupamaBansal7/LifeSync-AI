@@ -238,11 +238,13 @@ class WorkflowEngineService:
         cls,
         db: AsyncSession,
         workflow_id: uuid.UUID,
+        user_id: Optional[uuid.UUID] = None,
     ) -> WorkflowExecution:
         """Resume execution of an awaiting-approval or paused workflow."""
-        res = await db.execute(
-            select(WorkflowExecution).where(WorkflowExecution.id == workflow_id)
-        )
+        stmt = select(WorkflowExecution).where(WorkflowExecution.id == workflow_id)
+        if user_id is not None:
+            stmt = stmt.where(WorkflowExecution.user_id == user_id)
+        res = await db.execute(stmt)
         workflow = res.scalar_one_or_none()
         if not workflow:
             raise ValueError(f"Workflow {workflow_id} not found.")
@@ -280,11 +282,13 @@ class WorkflowEngineService:
         cls,
         db: AsyncSession,
         workflow_id: uuid.UUID,
+        user_id: Optional[uuid.UUID] = None,
     ) -> WorkflowExecution:
         """Safely cancel an active or running workflow."""
-        res = await db.execute(
-            select(WorkflowExecution).where(WorkflowExecution.id == workflow_id)
-        )
+        stmt = select(WorkflowExecution).where(WorkflowExecution.id == workflow_id)
+        if user_id is not None:
+            stmt = stmt.where(WorkflowExecution.user_id == user_id)
+        res = await db.execute(stmt)
         workflow = res.scalar_one_or_none()
         if not workflow:
             raise ValueError(f"Workflow {workflow_id} not found.")

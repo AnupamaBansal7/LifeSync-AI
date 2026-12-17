@@ -6,8 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.authorization import assert_optional_fk_owned
 from app.db.session import get_db
-from app.models.productivity import Task, TaskHistory
+from app.models.productivity import Goal, Task, TaskHistory
 from app.models.user import User
 from app.schemas.productivity import TaskCreate, TaskOut, TaskUpdate
 
@@ -40,6 +41,10 @@ async def create_task(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await assert_optional_fk_owned(db, Goal, payload.goal_id, current_user.id, "goal_id")
+    await assert_optional_fk_owned(db, Task, payload.parent_task_id, current_user.id, "parent_task_id")
+    await assert_optional_fk_owned(db, Task, payload.depends_on_id, current_user.id, "depends_on_id")
+
     task = Task(user_id=current_user.id, **payload.model_dump())
     db.add(task)
     await db.flush()
@@ -70,6 +75,13 @@ async def update_task(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
     changes = payload.model_dump(exclude_unset=True)
+    if "goal_id" in changes:
+        await assert_optional_fk_owned(db, Goal, changes["goal_id"], current_user.id, "goal_id")
+    if "depends_on_id" in changes:
+        if changes["depends_on_id"] == task.id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A task cannot depend on itself.")
+        await assert_optional_fk_owned(db, Task, changes["depends_on_id"], current_user.id, "depends_on_id")
+
     for key, val in changes.items():
         setattr(task, key, val)
 

@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user
+from app.core.authorization import assert_optional_fk_owned
 from app.db.session import get_db
-from app.models.productivity import Goal, Habit, HabitLog, Milestone
+from app.models.productivity import Goal, Habit, HabitLog, Milestone, Project
 from app.models.user import User
 from app.schemas.productivity import (
     GoalCreate,
@@ -59,6 +60,7 @@ async def create_goal(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await assert_optional_fk_owned(db, Project, getattr(payload, "project_id", None), current_user.id, "project_id")
     goal = Goal(
         user_id=current_user.id,
         title=payload.title,

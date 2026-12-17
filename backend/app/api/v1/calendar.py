@@ -6,8 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.authorization import assert_optional_fk_owned
 from app.db.session import get_db
 from app.models.calendar import CalendarEvent, DailyPlan
+from app.models.productivity import Task
 from app.models.user import User
 from app.schemas.productivity import CalendarEventCreate, CalendarEventOut, DailyPlanOut
 
@@ -35,6 +37,7 @@ async def create_event(
 ):
     if payload.end_time <= payload.start_time:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_time must be after start_time")
+    await assert_optional_fk_owned(db, Task, payload.task_id, current_user.id, "task_id")
     ev = CalendarEvent(user_id=current_user.id, **payload.model_dump())
     db.add(ev)
     await db.commit()

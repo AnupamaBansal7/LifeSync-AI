@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.memory_service import ingest_knowledge_text, retrieve_relevant_memories, store_memory
 from app.ai.orchestrator import execute_approved_tool, run_multi_agent_pipeline
 from app.api.deps import get_current_user
+from app.core.authorization import assert_owned_or_404
+from app.core.config import settings
 from app.db.session import get_db
 from app.models.ai_system import ActionApproval, AgentRun, Conversation, KnowledgeDocument, Memory, Message
 from app.models.user import User
@@ -108,6 +110,7 @@ async def get_conversation_messages(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await assert_owned_or_404(db, Conversation, conversation_id, current_user.id, "Conversation")
     res = await db.execute(
         select(Message)
         .where(Message.conversation_id == conversation_id, Message.user_id == current_user.id)
@@ -202,6 +205,17 @@ async def semantic_search_memories(
     return await retrieve_relevant_memories(db, current_user.id, q, limit=6)
 
 
+@router.delete("/memory/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_memory_record(
+    memory_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    mem = await assert_owned_or_404(db, Memory, memory_id, current_user.id, "Memory")
+    await db.delete(mem)
+    await db.commit()
+
+
 # --- RAG KNOWLEDGE BASE ---
 @router.post("/knowledge/ingest", response_model=List[KnowledgeDocOut], status_code=status.HTTP_201_CREATED)
 async def ingest_knowledge(
@@ -209,6 +223,12 @@ async def ingest_knowledge(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    content_bytes = len(payload.content.encode("utf-8"))
+    if content_bytes > settings.MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Document size ({content_bytes} bytes) exceeds maximum limit ({settings.MAX_UPLOAD_BYTES} bytes).",
+        )
     return await ingest_knowledge_text(
         db=db,
         user_id=current_user.id,
