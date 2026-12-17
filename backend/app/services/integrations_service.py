@@ -2,6 +2,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import json
+import logging
 from typing import Any, Dict, List, Optional
 import uuid
 import httpx
@@ -12,6 +13,19 @@ from app.core.config import settings
 from app.core.security import decrypt_secret, encrypt_secret
 from app.models.productivity import Task
 from app.models.user import UserIntegration
+
+
+logger = logging.getLogger(__name__)
+
+
+def _is_allowed_dev_mock(token: Optional[str], prefix: str = "mock-") -> bool:
+    """Only permit simulated integration tokens in non-production with ALLOW_DEV_MOCKS=True."""
+    return bool(
+        token
+        and token.startswith(prefix)
+        and not settings.is_production
+        and settings.ALLOW_DEV_MOCKS
+    )
 
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -221,6 +235,8 @@ class IntegrationsService:
         decrypted_refresh = decrypt_secret(record.refresh_token)
         if not decrypted_access:
             return None
+        if decrypted_access.startswith("mock-token") and (settings.is_production or not settings.ALLOW_DEV_MOCKS):
+            return None
 
         # Check if refresh is needed
         if record.token_expires_at and record.token_expires_at < datetime.now(timezone.utc) and decrypted_refresh:
@@ -272,7 +288,10 @@ class IntegrationsService:
                 "error": "Gmail is not connected. Connect Google Workspace in Integrations first.",
             }
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             return {
                 "success": True,
                 "message_id": f"msg-{uuid.uuid4().hex[:10]}",
@@ -323,7 +342,10 @@ class IntegrationsService:
                 "error": "Gmail is not connected. Connect Google Workspace in Integrations to save drafts.",
             }
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             return {
                 "success": True,
                 "draft_id": f"draft-{uuid.uuid4().hex[:8]}",
@@ -363,7 +385,10 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Gmail is not connected. Please connect Google Workspace in Integrations."}
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             mock_emails = [
                 {
                     "id": "msg-001",
@@ -451,7 +476,10 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Gmail is not connected."}
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             return {
                 "success": True,
                 "status": "success",
@@ -524,7 +552,10 @@ class IntegrationsService:
         token = await IntegrationsService.get_valid_google_token(db, user_id)
         if not token:
             return {"success": False, "error": "Gmail is not connected."}
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             return {"success": True, "message_id": message_id, "status": "archived"}
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
@@ -553,7 +584,10 @@ class IntegrationsService:
             return {"success": False, "error": "Google Calendar is not connected."}
 
         now = datetime.now(timezone.utc)
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             mock_events = [
                 {
                     "id": "cal-001",
@@ -629,7 +663,10 @@ class IntegrationsService:
         if attendees:
             event_body["attendees"] = [{"email": a} for a in attendees]
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             return {
                 "success": True,
                 "event_id": f"event-{uuid.uuid4().hex[:8]}",
@@ -690,7 +727,10 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Google Drive is not connected."}
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             mock_files = [
                 {"id": "doc-01", "name": "LifeSync AI Technical Architecture", "mimeType": "application/vnd.google-apps.document"},
                 {"id": "doc-02", "name": "Placement Preparation Checklist", "mimeType": "application/vnd.google-apps.document"},
@@ -728,7 +768,10 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Google Docs is not connected."}
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             doc_id = f"doc-{uuid.uuid4().hex[:8]}"
             try:
                 from app.models.ai_system import KnowledgeDocument
@@ -742,8 +785,10 @@ class IntegrationsService:
                 )
                 db.add(k_doc)
                 await db.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.exception("Failed saving simulated Google Doc record: %s", exc)
+                await db.rollback()
+                return {"success": False, "error": f"Failed saving document metadata: {exc}"}
 
             return {
                 "success": True,
@@ -803,7 +848,10 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Google Sheets is not connected."}
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             return {
                 "success": True,
                 "spreadsheet_id": f"sheet-{uuid.uuid4().hex[:8]}",
@@ -841,7 +889,10 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Google Tasks is not connected."}
 
-        if token.startswith("mock-token"):
+        if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
+            return {"success": False, "error": "Mock integration tokens are disabled."}
+
+        if _is_allowed_dev_mock(token, "mock-token"):
             # Create a sample synced task in DB if none exists
             stmt = select(Task).where(Task.user_id == user_id, Task.created_by_agent == "GoogleTasksSync")
             res = await db.execute(stmt)
@@ -1000,6 +1051,8 @@ class IntegrationsService:
             return None
 
         if decrypted_access.startswith("mock-ms-token"):
+            if not _is_allowed_dev_mock(decrypted_access, "mock-ms-token"):
+                return None
             return decrypted_access
 
         now = datetime.now(timezone.utc)
@@ -1276,6 +1329,8 @@ class IntegrationsService:
     ) -> Dict[str, Any]:
         """Email-to-Task Automation: Extracts commitments, avoids duplicate tasks, and links source email."""
         details = await IntegrationsService.get_email_details(db, user_id, message_id)
+        if not details.get("success"):
+            return details
         email_data = details.get("email", {})
         action_items = details.get("action_items", [])
         subject = email_data.get("subject", "Email Action")
@@ -1401,7 +1456,7 @@ class IntegrationsService:
         from app.models.calendar import CalendarEvent
 
         cal_res = await IntegrationsService.list_google_calendar_events(db, user_id)
-        if not cal_res.get("connected"):
+        if not (cal_res.get("success") or cal_res.get("connected")):
             return {"success": False, "error": cal_res.get("error", "Google Calendar not connected."), "synced": 0}
 
         events = cal_res.get("events", [])
@@ -1411,8 +1466,18 @@ class IntegrationsService:
             ext_id = ev.get("id")
             if not ext_id:
                 continue
-            raw_start = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date")
-            raw_end = (ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date")
+            raw_start_val = ev.get("start")
+            raw_end_val = ev.get("end")
+            raw_start = (
+                (raw_start_val.get("dateTime") or raw_start_val.get("date"))
+                if isinstance(raw_start_val, dict)
+                else raw_start_val
+            )
+            raw_end = (
+                (raw_end_val.get("dateTime") or raw_end_val.get("date"))
+                if isinstance(raw_end_val, dict)
+                else raw_end_val
+            )
             if not raw_start or not raw_end:
                 continue
             try:
@@ -1424,7 +1489,8 @@ class IntegrationsService:
                     e_dt = e_dt.replace(tzinfo=timezone.utc)
                 if e_dt <= s_dt:
                     e_dt = s_dt + timedelta(hours=1)
-            except Exception:
+            except (ValueError, TypeError) as exc:
+                logger.warning("Skipping unparseable calendar event %s: %s", ext_id, exc)
                 continue
 
             existing = (
@@ -1436,7 +1502,7 @@ class IntegrationsService:
                 )
             ).scalar_one_or_none()
 
-            summary = str(ev.get("summary") or "External Event")[:255]
+            summary = str(ev.get("title") or ev.get("summary") or "External Event")[:255]
             if existing:
                 if existing.title != summary or existing.start_time != s_dt or existing.end_time != e_dt:
                     existing.title = summary
