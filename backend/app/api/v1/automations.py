@@ -229,7 +229,7 @@ async def trigger_automation_manually(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Test or manually trigger an automation rule immediately."""
+    """Manually execute an automation rule using its real domain handler and return the persisted result."""
     res = await db.execute(
         select(AutomationRule).where(AutomationRule.id == rule_id, AutomationRule.user_id == current_user.id)
     )
@@ -237,25 +237,10 @@ async def trigger_automation_manually(
     if not rule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Automation rule not found")
 
-    rule.last_triggered_at = datetime.now(timezone.utc)
-
-    # Execute corresponding action
-    notif = Notification(
-        user_id=current_user.id,
-        title=f"Automation Executed: {rule.name}",
-        message=f"Rule triggered via action '{rule.action_type}'. Status: Verified.",
-        category="insight" if rule.action_type in ("daily_review", "generate_plan") else "reminder",
-        action_url="/automations",
-    )
-    db.add(notif)
-    await db.commit()
-
+    result = await AutomationRunnerService.execute_rule(db, rule, user=current_user, manual=True)
     return {
-        "status": "triggered_successfully",
-        "rule_id": str(rule.id),
-        "rule_name": rule.name,
-        "action_type": rule.action_type,
-        "executed_at": rule.last_triggered_at.isoformat(),
+        "status": "triggered_successfully" if result["status"] == "success" else "failed",
+        **result,
     }
 
 
