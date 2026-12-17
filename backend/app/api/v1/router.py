@@ -17,6 +17,7 @@ from app.api.v1 import (
     planner,
     proactive,
     projects,
+    reviews,
     system_health,
     tasks,
     users,
@@ -40,6 +41,7 @@ api_router.include_router(agents.router)
 api_router.include_router(agents_memory.router)
 api_router.include_router(automations.router)
 api_router.include_router(analytics.router)
+api_router.include_router(reviews.router)
 api_router.include_router(integrations.router)
 api_router.include_router(workflows.router)
 api_router.include_router(projects.router)

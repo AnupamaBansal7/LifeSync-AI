@@ -1,19 +1,27 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Bar,
+  BarChart,
   Cell,
   Pie,
   PieChart,
   ResponsiveContainer,
   Tooltip,
+  XAxis,
+  YAxis,
 } from 'recharts';
 import {
   Activity,
+  CalendarPlus,
   CheckCircle2,
   Flame,
   PieChart as PieIcon,
+  RefreshCw,
+  Save,
   Sparkles,
   Target,
 } from 'lucide-react';
+import { api } from '../../lib/api';
 
 interface AnalyticsProps {
   overview: any;
@@ -21,6 +29,25 @@ interface AnalyticsProps {
 }
 
 export const AnalyticsView: React.FC<AnalyticsProps> = ({ overview, activeRole }) => {
+  const [reviews, setReviews] = useState<any[]>([]);
+  const [reflectionsDraft, setReflectionsDraft] = useState('');
+  const [busyReview, setBusyReview] = useState(false);
+  const [planNotice, setPlanNotice] = useState<string | null>(null);
+
+  const loadReviews = async () => {
+    try {
+      const res = await api.get('/reviews');
+      setReviews(res.data || []);
+      if (res.data?.[0]) setReflectionsDraft(res.data[0].reflections || '');
+    } catch {
+      // keep clean empty state if initial load fails
+    }
+  };
+
+  useEffect(() => {
+    loadReviews();
+  }, []);
+
   if (!overview) {
     return (
       <div className="text-center py-16 text-xs text-slate-400">
@@ -28,6 +55,9 @@ export const AnalyticsView: React.FC<AnalyticsProps> = ({ overview, activeRole }
       </div>
     );
   }
+
+  const latestReview = reviews[0] || null;
+  const dailySeries = latestReview?.metrics_json?.daily_series || [];
 
   const roleDistributionData = Object.entries(overview.tasks?.by_role || {}).map(([role, count]) => ({
     name: role.toUpperCase(),
@@ -189,6 +219,135 @@ export const AnalyticsView: React.FC<AnalyticsProps> = ({ overview, activeRole }
             </p>
           </div>
         </div>
+      </div>
+
+      {/* Persistent Weekly Life Review & Workload Patterns */}
+      <div className="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-white">Weekly Life Review &amp; Workload Intelligence</h3>
+            <p className="text-xs text-slate-400">
+              Evidence-based pattern detection &amp; direct next-week schedule synthesis from persisted data.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busyReview}
+              onClick={async () => {
+                setBusyReview(true);
+                setPlanNotice(null);
+                try {
+                  await api.post('/reviews/generate');
+                  await loadReviews();
+                } finally {
+                  setBusyReview(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busyReview ? 'animate-spin' : ''}`} />
+              <span>Generate Weekly Review</span>
+            </button>
+            {latestReview && (
+              <button
+                type="button"
+                disabled={busyReview}
+                onClick={async () => {
+                  setBusyReview(true);
+                  try {
+                    const res = await api.post(`/reviews/${latestReview.id}/apply-next-week`);
+                    setPlanNotice(res.data?.next_week_plan?.summary || 'Generated next week plan.');
+                    await loadReviews();
+                  } finally {
+                    setBusyReview(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-indigo-500/40 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <CalendarPlus className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Build Next Week Plan</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {planNotice && (
+          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+            {planNotice}
+          </div>
+        )}
+
+        {!latestReview ? (
+          <div className="text-xs text-slate-400 py-4">
+            No weekly review generated yet. Click &ldquo;Generate Weekly Review&rdquo; to compile this week&apos;s real metrics, focus trends, and recommendations.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Real 7-day completion & focus chart */}
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-300">
+                7-Day Tasks Completed ({latestReview.week_start} – {latestReview.week_end})
+              </div>
+              <div className="h-44 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dailySeries}>
+                    <XAxis dataKey="day" stroke="#94a3b8" fontSize={11} />
+                    <YAxis allowDecimals={false} stroke="#94a3b8" fontSize={11} />
+                    <Tooltip
+                      contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #1e293b', borderRadius: '10px', fontSize: '12px' }}
+                    />
+                    <Bar dataKey="tasks_completed" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="flex flex-wrap gap-3 text-[11px] font-mono text-slate-400">
+                <span>Focus: {latestReview.metrics_json?.focus_minutes || 0}m</span>
+                <span>•</span>
+                <span>Planned vs Actual: {latestReview.metrics_json?.planned_minutes || 0}m / {latestReview.metrics_json?.actual_minutes || 0}m</span>
+              </div>
+            </div>
+
+            {/* Patterns & Editable Reflection */}
+            <div className="space-y-3 text-xs">
+              {(latestReview.patterns_json || []).length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="font-semibold text-indigo-300">Detected Patterns (Evidence-Backed)</div>
+                  {latestReview.patterns_json.map((pat: any, idx: number) => (
+                    <div key={idx} className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                      <div className="font-semibold text-white">{pat.title}</div>
+                      <div className="text-slate-400 mt-0.5">{pat.evidence}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-300">Weekly Reflections</label>
+                <textarea
+                  rows={2}
+                  value={reflectionsDraft}
+                  onChange={(e) => setReflectionsDraft(e.target.value)}
+                  placeholder="What went well this week? What should change next week?"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 p-2.5 text-xs text-slate-200"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.patch(`/reviews/${latestReview.id}`, {
+                      reflections: reflectionsDraft,
+                      status: 'reviewed',
+                    });
+                    await loadReviews();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-white flex items-center gap-1 cursor-pointer"
+                >
+                  <Save className="w-3 h-3" /> Save Reflection
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
