@@ -96,4 +96,12 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `73 passed, 97 warnings in 37.35s` (adds `test_reviews_and_context.py` verifying Weekly Review real metrics, underestimated duration evidence threshold, editable reflections, 7-day next-week plan rollout, and Project/Goal/Daily context builders + cross-user isolation). |
 | **Frontend Vitest & Build** | `npm --prefix frontend run test; npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `6 passed (6)` in Vitest; Vite build exited 0 in `1.86s`; `oxlint` `0 errors`. |
 
+### Phases 12, 13 & 14 — Integrations, Simplification, E2E Workflows & Final Verification (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `75 passed, 111 warnings in 44.41s` (includes `test_integrations_and_e2e_workflows.py` covering deduplicated GCal sync, Gmail->Inbox staging, Drive import FK ownership, and E2E workflow Inbox -> Planner -> Focus -> Goal -> Weekly Review). |
+| **Frontend Vitest Suite** | `npm --prefix frontend run test` | **PASSED** | `7 passed (7)` in `src/App.test.tsx` (adds 4-step `OnboardingWizard` test). |
+| **Frontend Production Build & Linter** | `npm --prefix frontend run build; npm --prefix frontend run lint` | **PASSED** | `tsc -b && vite build` exited 0 in `1.66s`; `oxlint` `0 errors, 35 warnings`. |
+| **Unverified External Infrastructure** | Live OpenAI/Google/Microsoft OAuth, Redis cluster ARQ, Docker `pgvector` cosine distance | **UNVERIFIED / BLOCKED** | Requires live API/OAuth credentials, running Redis daemon, and `pgvector/pgvector:pg16` PostgreSQL extension (tested via deterministic fallbacks & controlled fixtures). |
+
 

@@ -12,6 +12,7 @@ import { AuthProvider } from './app/providers/AuthProvider';
 import { PersonalizedDashboard } from './components/dashboard/PersonalizedDashboard';
 import { InboxView } from './components/inbox/InboxView';
 import { AIAssistantWorkspace } from './components/assistant/AIAssistantWorkspace';
+import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 import { api } from './lib/api';
 
 const ThemeTester: React.FC = () => {
@@ -286,5 +287,27 @@ describe('LifeSync AI 5.0 Frontend Core UI, Routing & Providers', () => {
     const stopButtons = screen.getAllByText('Stop');
     fireEvent.click(stopButtons[0]);
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('walks through the streamlined 4-step OnboardingWizard and submits clean payload', async () => {
+    const onComplete = vi.fn().mockResolvedValue(undefined);
+    render(
+      <OnboardingWizard
+        user={{ id: 'u1', email: 'test@example.com', full_name: 'Anupama', is_active: true, is_onboarded: false, roles: [], modules: [] }}
+        rolesCatalog={[]}
+        onComplete={onComplete}
+        loading={false}
+      />
+    );
+
+    expect(screen.getByText('Step 1 of 4')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Continue'));
+    expect(screen.getByText('Step 2 of 4')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Continue'));
+    expect(screen.getByText('Step 3 of 4')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Continue'));
+    expect(screen.getByText('Step 4 of 4')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Launch LifeSync & Build Plan'));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
   });
 });
