@@ -34,3 +34,10 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.51s`. |
 | **Live OAuth Exchange / Redis Cluster** | N/A | **UNVERIFIED / BLOCKED** | Google/Microsoft client secrets not populated locally; Redis rate-limit tested via in-memory fallback path. |
 
+### Phase 2 — Eliminate Fake, Simulated & Misleading Functionality (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `62 passed, 32 warnings in 9.26s` (adds `test_no_mock_data.py` & `conftest.py` pool cleanup). |
+| **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.37s`. |
+
+
