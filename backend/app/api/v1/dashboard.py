@@ -22,8 +22,22 @@ async def get_role_aware_dashboard(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # Timezone-aware local clock for today & greeting
+    try:
+        from zoneinfo import ZoneInfo
+        user_tz_str = (
+            current_user.preferences.timezone
+            if current_user.preferences and current_user.preferences.timezone
+            else "UTC"
+        )
+        user_tz = ZoneInfo(user_tz_str)
+        user_now = datetime.now(user_tz)
+    except Exception:
+        user_now = datetime.now(timezone.utc)
+        user_tz_str = "UTC"
+
     now = datetime.now(timezone.utc)
-    today = date.today()
+    today = user_now.date()
     active_role = role_context or "personal"
 
     # Tasks query
@@ -111,16 +125,29 @@ async def get_role_aware_dashboard(
     )
     pending_approvals = approvals_res.scalars().all()
 
-    # Calculate real Daily Productivity Score (0 to 100)
-    score = 50.0
-    if all_tasks:
-        task_ratio = len(completed_tasks) / len(all_tasks)
-        score += task_ratio * 30.0
-    if habits:
-        habit_ratio = len(completed_habit_ids) / len(habits)
-        score += habit_ratio * 20.0
-    score -= min(len(overdue_tasks) * 5.0, 20.0)
-    final_score = int(max(10, min(100, round(score))))
+    # Explainable Productivity Score (0..100, derived transparently from active tracked ratios)
+    has_tracked_items = bool(all_tasks or habits)
+    task_points = round((len(completed_tasks) / len(all_tasks)) * 60.0, 1) if all_tasks else 0.0
+    habit_points = round((len(completed_habit_ids) / len(habits)) * 40.0, 1) if habits else 0.0
+    if all_tasks and not habits:
+        habit_points = 0.0
+        task_points = round((len(completed_tasks) / len(all_tasks)) * 100.0, 1)
+    elif habits and not all_tasks:
+        task_points = 0.0
+        habit_points = round((len(completed_habit_ids) / len(habits)) * 100.0, 1)
+    overdue_penalty = round(min(len(overdue_tasks) * 5.0, 25.0), 1)
+    final_score = int(max(0, min(100, round(task_points + habit_points - overdue_penalty)))) if has_tracked_items else 0
+    productivity_breakdown = {
+        "has_data": has_tracked_items,
+        "task_completion_points": task_points,
+        "habit_consistency_points": habit_points,
+        "overdue_penalty_points": overdue_penalty,
+        "formula_note": (
+            "Weighted combination of task completion rate and today's habit completion rate minus overdue penalties."
+            if has_tracked_items
+            else "Create tasks or habits to calculate your real-time execution score."
+        ),
+    }
 
     # Role-specific tailored highlights
     role_highlights: Dict[str, Any] = {}
@@ -161,20 +188,6 @@ async def get_role_aware_dashboard(
             "focus_recommendation": "Keep momentum with early morning habit completion and clear 1 major milestone today.",
         }
 
-    # Timezone-aware greeting
-    try:
-        from zoneinfo import ZoneInfo
-        user_tz_str = (
-            current_user.preferences.timezone
-            if current_user.preferences and current_user.preferences.timezone
-            else "UTC"
-        )
-        user_tz = ZoneInfo(user_tz_str)
-        user_now = datetime.now(user_tz)
-    except Exception:
-        user_now = datetime.now(timezone.utc)
-        user_tz_str = "UTC"
-
     hour = user_now.hour
     if 5 <= hour < 12:
         greeting = "Good morning"
@@ -193,12 +206,13 @@ async def get_role_aware_dashboard(
         email_intelligence = await IntegrationsService.get_email_intelligence_summary(db, current_user.id)
     except Exception:
         email_intelligence = {
+            "connected": False,
             "unread_count": 0,
             "important_count": 0,
             "unread_important_messages": [],
             "emails_needing_reply": [],
             "extracted_deadlines": [],
-            "connected_provider": "simulation",
+            "connected_provider": "none",
             "account_email": None,
         }
 
@@ -263,12 +277,13 @@ async def get_role_aware_dashboard(
             "action_text": "Optimize Schedule",
             "tab": "calendar",
         })
-    if email_intelligence.get("unread_count", 0) > 0:
+    if email_intelligence.get("connected") and email_intelligence.get("unread_count", 0) > 0:
+        first_subj = (email_intelligence.get("unread_important_messages") or [{}])[0].get("subject", "Recent unread messages")
         proactive_insights.append({
             "type": "email",
             "urgency": "medium",
             "title": f"{email_intelligence.get('unread_count')} unread email{'s' if email_intelligence.get('unread_count') > 1 else ''} in inbox",
-            "description": "Messages regarding placement drives and project reviews need attention.",
+            "description": f"Top item: {first_subj}",
             "action_text": "Open Email Hub",
             "tab": "email",
         })
@@ -290,6 +305,7 @@ async def get_role_aware_dashboard(
         "user_timezone": user_tz_str,
         "active_role": active_role,
         "productivity_score": final_score,
+        "productivity_breakdown": productivity_breakdown,
         "metrics": {
             "total_tasks": len(all_tasks),
             "completed_tasks": len(completed_tasks),

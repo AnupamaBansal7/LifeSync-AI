@@ -715,11 +715,11 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                       : 'bg-slate-800 text-slate-400'
                       }`}
                   >
-                    {systemHealth.components.google_workspace.connected ? 'CONNECTED' : 'STANDBY / MOCK'}
+                    {systemHealth.components.google_workspace.connected ? 'CONNECTED' : 'DISCONNECTED'}
                   </span>
                 </div>
                 <div className="text-xs text-slate-400">
-                  Email: <span className="font-mono text-slate-200">{systemHealth.components.google_workspace.account_email || 'Simulation Mode'}</span>
+                  Email: <span className="font-mono text-slate-200">{systemHealth.components.google_workspace.account_email || 'Not Connected'}</span>
                 </div>
               </div>
             </div>

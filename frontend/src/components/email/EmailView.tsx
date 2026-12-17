@@ -45,10 +45,11 @@ export const EmailView: React.FC<EmailViewProps> = ({ onNavigateTab: _onNavigate
     important_count: number;
   }>({
     connected: false,
-    provider: 'simulation',
+    provider: 'none',
     unread_count: 0,
     important_count: 0,
   });
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   // Compose Modal State
   const [showCompose, setShowCompose] = useState(false);
@@ -74,6 +75,7 @@ export const EmailView: React.FC<EmailViewProps> = ({ onNavigateTab: _onNavigate
 
   const fetchEmails = async () => {
     setLoading(true);
+    setFetchError(null);
     try {
       const res = await api.get('/email/messages', {
         params: {
@@ -86,19 +88,23 @@ export const EmailView: React.FC<EmailViewProps> = ({ onNavigateTab: _onNavigate
       setEmails(res.data.messages || []);
       setTotalCount(res.data.total_count || 0);
       setProviderInfo({
-        connected: res.data.connected,
-        provider: res.data.provider,
+        connected: Boolean(res.data.connected),
+        provider: res.data.provider || 'none',
         account_email: res.data.account_email,
         unread_count: res.data.unread_count || 0,
         important_count: res.data.important_count || 0,
       });
+      if (res.data.error) {
+        setFetchError(res.data.error);
+      }
 
       // Auto-select first email if none selected
       if (!selectedEmail && res.data.messages?.length > 0) {
         handleSelectEmail(res.data.messages[0]);
       }
-    } catch {
-      // Fallback
+    } catch (err: any) {
+      setFetchError(err.response?.data?.detail || 'Failed to load email workspace.');
+      setEmails([]);
     } finally {
       setLoading(false);
     }
@@ -248,7 +254,8 @@ export const EmailView: React.FC<EmailViewProps> = ({ onNavigateTab: _onNavigate
         <div className="flex items-center gap-2">
           <button
             onClick={() => setShowCompose(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/30 transition cursor-pointer"
+            disabled={!providerInfo.connected}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/30 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
             <span>Compose Email</span>
@@ -263,6 +270,26 @@ export const EmailView: React.FC<EmailViewProps> = ({ onNavigateTab: _onNavigate
           </button>
         </div>
       </div>
+
+      {fetchError && (
+        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
+          {fetchError}
+        </div>
+      )}
+
+      {!loading && !providerInfo.connected && !fetchError && (
+        <div className="p-4 rounded-2xl bg-amber-950/30 border border-amber-500/30 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>No email provider is connected yet. Connect Google Workspace or Microsoft Outlook to sync real messages.</span>
+          {_onNavigateTab && (
+            <button
+              onClick={() => _onNavigateTab('integrations')}
+              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold cursor-pointer shrink-0"
+            >
+              Open Integrations
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 2. Main 3-Column Layout: Folders + List + Reading Pane */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6 min-h-[640px]">
@@ -317,10 +344,10 @@ export const EmailView: React.FC<EmailViewProps> = ({ onNavigateTab: _onNavigate
               </div>
               <div className="overflow-hidden">
                 <div className="font-semibold text-white truncate text-[11px]">
-                  {providerInfo.account_email || 'connected-user@gmail.com'}
+                  {providerInfo.account_email || 'Not Connected'}
                 </div>
-                <div className="text-[10px] text-emerald-400 font-mono">
-                  ● {providerInfo.provider.toUpperCase()} ACTIVE
+                <div className={`text-[10px] font-mono ${providerInfo.connected ? 'text-emerald-400' : 'text-slate-400'}`}>
+                  {providerInfo.connected ? `● ${providerInfo.provider.toUpperCase()} ACTIVE` : '○ DISCONNECTED'}
                 </div>
               </div>
             </div>

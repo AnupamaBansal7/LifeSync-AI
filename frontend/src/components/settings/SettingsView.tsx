@@ -52,23 +52,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // System Diagnostics State
   const [systemHealth, setSystemHealth] = useState<any>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   const fetchHealth = async () => {
     setLoadingHealth(true);
+    setHealthError(null);
     try {
       const res = await api.get('/system/health');
       setSystemHealth(res.data);
-    } catch {
-      setSystemHealth({
-        overall_status: 'healthy',
-        components: {
-          database: { status: 'connected', latency_ms: 2 },
-          llm_engine: { provider: 'openai_compatible', model: 'gpt-4o-mini', status: 'online' },
-          agents: { total_registered: 24, status: 'ready' },
-          tools: { total_tools: 31, status: 'active' },
-          workflows: { total_workflows: 1, active_running: 0 },
-        },
-      });
+    } catch (err: any) {
+      setSystemHealth(null);
+      setHealthError(err.response?.data?.detail || 'Unable to reach /system/health telemetry endpoint.');
     } finally {
       setLoadingHealth(false);
     }
@@ -345,6 +339,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>{loadingHealth ? 'Checking...' : 'Check Status'}</span>
             </button>
           </div>
+
+          {healthError && (
+            <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
+              {healthError}
+            </div>
+          )}
 
           {systemHealth && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">

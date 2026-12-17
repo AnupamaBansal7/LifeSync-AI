@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -32,8 +32,9 @@ class ProjectUpdate(BaseModel):
 
 
 class ProjectNoteCreate(BaseModel):
-    title: str
-    content: str
+    title: Optional[str] = None
+    content: Optional[str] = None
+    note: Optional[str] = None  # Compatibility field
     tags: List[str] = Field(default_factory=list)
 
 
@@ -62,39 +63,72 @@ class ProjectOut(BaseModel):
 
 class ProjectDetailOut(ProjectOut):
     tasks_count: int = 0
+    completed_tasks_count: int = 0
     goals_count: int = 0
     documents_count: int = 0
+    progress_percent: float = 0.0
 
 
 @router.get("", response_model=List[ProjectDetailOut])
 async def list_projects(
     role: Optional[str] = None,
+    role_context: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all project workspaces for the authenticated user."""
+    """List all project workspaces for the authenticated user with aggregated task/goal/doc counts."""
+    effective_role = role_context or role
     stmt = select(Project).where(Project.user_id == current_user.id)
-    if role:
-        stmt = stmt.where(Project.role_context == role)
+    if effective_role and effective_role != "all":
+        stmt = stmt.where(Project.role_context == effective_role)
     res = await db.execute(stmt.order_by(Project.created_at.desc()))
     projects = res.scalars().all()
+    if not projects:
+        return []
+
+    p_ids = [p.id for p in projects]
+    task_rows = (
+        await db.execute(
+            select(Task.project_id, Task.status, func.count(Task.id))
+            .where(Task.user_id == current_user.id, Task.project_id.in_(p_ids))
+            .group_by(Task.project_id, Task.status)
+        )
+    ).all()
+    task_total_map: Dict[uuid.UUID, int] = {}
+    task_done_map: Dict[uuid.UUID, int] = {}
+    for pid, st, cnt in task_rows:
+        task_total_map[pid] = task_total_map.get(pid, 0) + cnt
+        if st == "completed":
+            task_done_map[pid] = task_done_map.get(pid, 0) + cnt
+
+    goal_rows = (
+        await db.execute(
+            select(Goal.project_id, func.count(Goal.id))
+            .where(Goal.user_id == current_user.id, Goal.project_id.in_(p_ids))
+            .group_by(Goal.project_id)
+        )
+    ).all()
+    goal_map = dict(goal_rows)
+
+    doc_rows = (
+        await db.execute(
+            select(KnowledgeDocument.project_id, func.count(KnowledgeDocument.id))
+            .where(KnowledgeDocument.user_id == current_user.id, KnowledgeDocument.project_id.in_(p_ids))
+            .group_by(KnowledgeDocument.project_id)
+        )
+    ).all()
+    doc_map = dict(doc_rows)
 
     detailed = []
     for p in projects:
-        # Count linked items
-        res_t = await db.execute(select(Task).where(Task.project_id == p.id))
-        t_count = len(res_t.scalars().all())
-
-        res_g = await db.execute(select(Goal).where(Goal.project_id == p.id))
-        g_count = len(res_g.scalars().all())
-
-        res_d = await db.execute(select(KnowledgeDocument).where(KnowledgeDocument.project_id == p.id))
-        d_count = len(res_d.scalars().all())
-
+        total_t = task_total_map.get(p.id, 0)
+        done_t = task_done_map.get(p.id, 0)
         detail = ProjectDetailOut.model_validate(p)
-        detail.tasks_count = t_count
-        detail.goals_count = g_count
-        detail.documents_count = d_count
+        detail.tasks_count = total_t
+        detail.completed_tasks_count = done_t
+        detail.goals_count = goal_map.get(p.id, 0)
+        detail.documents_count = doc_map.get(p.id, 0)
+        detail.progress_percent = round((done_t / total_t) * 100.0, 1) if total_t > 0 else 0.0
         detailed.append(detail)
 
     return detailed
@@ -192,10 +226,14 @@ async def add_project_note(
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
+    body = (payload.content or payload.note or "").strip()
+    if not body:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Note content is required.")
+
     note_entry = {
         "id": uuid.uuid4().hex[:12],
-        "title": payload.title,
-        "content": payload.content,
+        "title": (payload.title or "Workspace Note").strip(),
+        "content": body,
         "tags": payload.tags,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }

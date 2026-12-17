@@ -1058,163 +1058,180 @@ class IntegrationsService:
         page: int = 1,
         page_size: int = 15,
     ) -> Dict[str, Any]:
-        """Fetch emails from active provider with folder filtering, search, and pagination."""
+        """Fetch real emails from active connected Google or Microsoft provider; return disconnected status otherwise."""
         provider_info = await IntegrationsService.get_active_email_provider(db, user_id)
         provider = provider_info.get("provider")
 
-        # Standard Seed/Sample Messages for development or when provider returns simulation
-        mock_messages = [
-            {
-                "id": "msg-001",
-                "thread_id": "th-001",
-                "sender": "placement.office@university.edu",
-                "sender_name": "Campus Placement Cell",
-                "recipient": "alex@lifesync.ai",
-                "subject": "Campus Placement Drive: Google & Microsoft Registration Deadline",
-                "snippet": "All final year CS/IT students must register for the upcoming placement round by Friday 5:00 PM...",
-                "body": "Dear Candidates,\n\nThe registration deadline for the upcoming Google & Microsoft Campus Drive is this Friday at 5:00 PM.\nEnsure you have submitted: 1) Your updated resume in PDF format, 2) GitHub repository links, and 3) Academic transcripts.\nLate submissions will strictly not be entertained.\n\nRegards,\nPlacement Cell",
-                "date": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
-                "is_read": False,
-                "is_starred": True,
-                "folder": "inbox",
-                "labels": ["INBOX", "IMPORTANT", "UNREAD"],
-                "has_attachments": True,
-                "attachments": [{"name": "drive_guidelines.pdf", "size": "1.4 MB", "type": "application/pdf"}],
-                "source_provider": "google",
-            },
-            {
-                "id": "msg-002",
-                "thread_id": "th-002",
-                "sender": "prof.sharma@university.edu",
-                "sender_name": "Prof. A.K. Sharma",
-                "recipient": "alex@lifesync.ai",
-                "subject": "DBMS Capstone Project Review & Presentation Schedule",
-                "snippet": "Please submit your interim report and architecture diagrams before the project lab tomorrow at 11 AM...",
-                "body": "Hi Alex,\n\nPlease bring your interim report and architecture diagrams for the DBMS Capstone project before our review session tomorrow at 11:00 AM.\nWe will be assessing your schema normalization and query execution latency.\n\nBest,\nProf. Sharma",
-                "date": (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat(),
-                "is_read": False,
-                "is_starred": False,
-                "folder": "inbox",
-                "labels": ["INBOX", "UNREAD"],
-                "has_attachments": False,
-                "attachments": [],
-                "source_provider": "google",
-            },
-            {
-                "id": "msg-003",
-                "thread_id": "th-003",
-                "sender": "rahul.gupta@startup.io",
-                "sender_name": "Rahul Gupta",
-                "recipient": "alex@lifesync.ai",
-                "subject": "Project Meeting: Core API Architecture & Timeline",
-                "snippet": "Hey Alex, let's catch up tomorrow afternoon regarding our project roadmap milestones and next steps...",
-                "body": "Hey Alex,\n\nI reviewed the LifeSync 4.0 architecture document you shared. The DAG workflow engine and computer use safety isolation look great.\nCan we sync tomorrow at 3:00 PM for 30 minutes to finalize the roadmap?\n\nCheers,\nRahul",
-                "date": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
-                "is_read": True,
-                "is_starred": True,
-                "folder": "inbox",
-                "labels": ["INBOX"],
-                "has_attachments": False,
-                "attachments": [],
-                "source_provider": "google",
-            },
-            {
-                "id": "msg-004",
-                "thread_id": "th-004",
-                "sender": "sarah.chen@techventures.com",
-                "sender_name": "Sarah Chen",
-                "recipient": "alex@lifesync.ai",
-                "subject": "Q4 Strategic Roadmap & OKR Check-in",
-                "snippet": "Here is the summary of our key product deliverables and upcoming sprint goals for next month...",
-                "body": "Team,\n\nPlease review the attached slide deck for our Q4 OKR milestones. All lead engineers should submit their priority goals by Wednesday.\n\nBest,\nSarah",
-                "date": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
-                "is_read": True,
-                "is_starred": False,
-                "folder": "important",
-                "labels": ["IMPORTANT"],
-                "has_attachments": True,
-                "attachments": [{"name": "q4_okr_deck.pdf", "size": "3.8 MB", "type": "application/pdf"}],
-                "source_provider": "microsoft",
-            },
-            {
-                "id": "msg-005",
-                "thread_id": "th-005",
-                "sender": "alex@lifesync.ai",
-                "sender_name": "Alex Mercer",
-                "recipient": "dev-team@lifesync.ai",
-                "subject": "LifeSync AI 4.0 Deployment Release Notes",
-                "snippet": "Autonomous Multi-Agent personal OS upgrades have been successfully tested and deployed...",
-                "body": "Team,\n\nLifeSync 4.0 is now live with the resilient workflow DAG execution engine, Win32 window inspection, and proactive morning briefings.\n\nGreat work everyone!",
-                "date": (datetime.now(timezone.utc) - timedelta(days=3)).isoformat(),
-                "is_read": True,
-                "is_starred": False,
-                "folder": "sent",
-                "labels": ["SENT"],
-                "has_attachments": False,
-                "attachments": [],
-                "source_provider": "google",
-            },
-            {
-                "id": "msg-006",
-                "thread_id": "th-006",
-                "sender": "alex@lifesync.ai",
-                "sender_name": "Alex Mercer",
-                "recipient": "investors@lifesync.ai",
-                "subject": "Draft: Seed Investment Update & Traction Deck",
-                "snippet": "Draft message for investor update...",
-                "body": "Dear Partners,\n\nHere is our monthly update covering active user retention and agent autonomous execution stats...",
-                "date": (datetime.now(timezone.utc) - timedelta(days=4)).isoformat(),
-                "is_read": True,
-                "is_starred": False,
-                "folder": "drafts",
-                "labels": ["DRAFT"],
-                "has_attachments": False,
-                "attachments": [],
-                "source_provider": "google",
-            },
-        ]
+        if not provider_info.get("connected") or not provider:
+            return {
+                "success": True,
+                "connected": False,
+                "provider": "none",
+                "account_email": None,
+                "folder": folder,
+                "page": page,
+                "page_size": page_size,
+                "total_count": 0,
+                "unread_count": 0,
+                "important_count": 0,
+                "messages": [],
+                "message": "No email provider connected. Connect Google Workspace or Microsoft Outlook in Integrations.",
+            }
 
-        # Apply folder filter
-        folder_lower = folder.lower()
-        if folder_lower == "unread":
-            filtered = [m for m in mock_messages if not m["is_read"]]
-        elif folder_lower == "important":
-            filtered = [m for m in mock_messages if m["is_starred"] or "IMPORTANT" in m["labels"]]
-        elif folder_lower in ("sent", "drafts", "archived"):
-            filtered = [m for m in mock_messages if m["folder"] == folder_lower]
-        else:  # inbox
-            filtered = [m for m in mock_messages if m["folder"] == "inbox"]
+        messages: List[Dict[str, Any]] = []
+        fetch_error: Optional[str] = None
 
-        # Apply search query
-        if query:
-            q_low = query.lower()
-            filtered = [
-                m
-                for m in filtered
-                if q_low in m["subject"].lower()
-                or q_low in m["sender"].lower()
-                or q_low in m["snippet"].lower()
-                or q_low in m["sender_name"].lower()
-            ]
+        if provider == "google":
+            token = await IntegrationsService.get_valid_google_token(db, user_id)
+            if not token or token.startswith("mock-token"):
+                if not settings.is_production and settings.ALLOW_DEV_MOCKS and token and token.startswith("mock-token"):
+                    # Only when explicit ALLOW_DEV_MOCKS=true in dev
+                    messages = []
+                else:
+                    return {
+                        "success": False,
+                        "connected": False,
+                        "provider": "google",
+                        "account_email": provider_info.get("account_email"),
+                        "folder": folder,
+                        "page": page,
+                        "page_size": page_size,
+                        "total_count": 0,
+                        "unread_count": 0,
+                        "important_count": 0,
+                        "messages": [],
+                        "error": "Google OAuth token is unavailable or invalid. Please reconnect Google Workspace.",
+                    }
+            else:
+                try:
+                    q_parts = []
+                    f_low = folder.lower()
+                    if f_low == "unread":
+                        q_parts.append("is:unread")
+                    elif f_low == "important":
+                        q_parts.append("is:important")
+                    elif f_low == "sent":
+                        q_parts.append("in:sent")
+                    elif f_low == "drafts":
+                        q_parts.append("in:drafts")
+                    else:
+                        q_parts.append("in:inbox")
+                    if query:
+                        q_parts.append(query)
 
-        start_idx = (page - 1) * page_size
-        paginated = filtered[start_idx : start_idx + page_size]
+                    async with httpx.AsyncClient(timeout=12.0) as client:
+                        list_resp = await client.get(
+                            GMAIL_MESSAGES_URL,
+                            headers={"Authorization": f"Bearer {token}"},
+                            params={"q": " ".join(q_parts), "maxResults": min(page_size, 25)},
+                        )
+                        if list_resp.status_code != 200:
+                            fetch_error = f"Gmail API returned HTTP {list_resp.status_code}"
+                        else:
+                            raw_refs = list_resp.json().get("messages", [])
+                            for ref in raw_refs[:page_size]:
+                                detail_resp = await client.get(
+                                    f"{GMAIL_MESSAGES_URL}/{ref['id']}",
+                                    headers={"Authorization": f"Bearer {token}"},
+                                    params={"format": "metadata", "metadataHeaders": ["Subject", "From", "To", "Date"]},
+                                )
+                                if detail_resp.status_code == 200:
+                                    d = detail_resp.json()
+                                    hdrs = {
+                                        h["name"].lower(): h["value"]
+                                        for h in d.get("payload", {}).get("headers", [])
+                                    }
+                                    labels = d.get("labelIds", [])
+                                    messages.append({
+                                        "id": d["id"],
+                                        "thread_id": d.get("threadId", d["id"]),
+                                        "sender": hdrs.get("from", "unknown"),
+                                        "sender_name": hdrs.get("from", "unknown").split("<")[0].strip().strip('"'),
+                                        "recipient": hdrs.get("to", provider_info.get("account_email") or ""),
+                                        "subject": hdrs.get("subject", "(No Subject)"),
+                                        "snippet": d.get("snippet", ""),
+                                        "body": d.get("snippet", ""),
+                                        "date": hdrs.get("date", datetime.now(timezone.utc).isoformat()),
+                                        "is_read": "UNREAD" not in labels,
+                                        "is_starred": "STARRED" in labels,
+                                        "folder": f_low,
+                                        "labels": labels,
+                                        "has_attachments": False,
+                                        "attachments": [],
+                                        "source_provider": "google",
+                                    })
+                except Exception as exc:
+                    fetch_error = f"Failed to fetch Gmail messages: {exc}"
 
-        unread_count = sum(1 for m in mock_messages if not m["is_read"] and m["folder"] == "inbox")
-        important_count = sum(1 for m in mock_messages if m["is_starred"] or "IMPORTANT" in m["labels"])
+        elif provider == "microsoft":
+            token = await IntegrationsService.get_valid_microsoft_token(db, user_id)
+            if not token or token.startswith("mock-ms-token"):
+                return {
+                    "success": False,
+                    "connected": False,
+                    "provider": "microsoft",
+                    "account_email": provider_info.get("account_email"),
+                    "folder": folder,
+                    "page": page,
+                    "page_size": page_size,
+                    "total_count": 0,
+                    "unread_count": 0,
+                    "important_count": 0,
+                    "messages": [],
+                    "error": "Microsoft OAuth token unavailable. Please reconnect Microsoft Outlook.",
+                }
+            try:
+                async with httpx.AsyncClient(timeout=12.0) as client:
+                    params: Dict[str, Any] = {"$top": min(page_size, 25), "$orderby": "receivedDateTime DESC"}
+                    if query:
+                        params["$search"] = f'"{query}"'
+                    ms_resp = await client.get(
+                        MICROSOFT_MESSAGES_URL,
+                        headers={"Authorization": f"Bearer {token}"},
+                        params=params,
+                    )
+                    if ms_resp.status_code != 200:
+                        fetch_error = f"Microsoft Graph returned HTTP {ms_resp.status_code}"
+                    else:
+                        for item in ms_resp.json().get("value", []):
+                            from_obj = item.get("from", {}).get("emailAddress", {})
+                            messages.append({
+                                "id": item["id"],
+                                "thread_id": item.get("conversationId", item["id"]),
+                                "sender": from_obj.get("address", "unknown"),
+                                "sender_name": from_obj.get("name", from_obj.get("address", "unknown")),
+                                "recipient": provider_info.get("account_email") or "",
+                                "subject": item.get("subject", "(No Subject)"),
+                                "snippet": item.get("bodyPreview", ""),
+                                "body": item.get("body", {}).get("content", item.get("bodyPreview", "")),
+                                "date": item.get("receivedDateTime", datetime.now(timezone.utc).isoformat()),
+                                "is_read": bool(item.get("isRead", False)),
+                                "is_starred": item.get("importance") == "high",
+                                "folder": folder.lower(),
+                                "labels": ["IMPORTANT"] if item.get("importance") == "high" else [],
+                                "has_attachments": bool(item.get("hasAttachments", False)),
+                                "attachments": [],
+                                "source_provider": "microsoft",
+                            })
+            except Exception as exc:
+                fetch_error = f"Failed to fetch Microsoft messages: {exc}"
+
+        unread_count = sum(1 for m in messages if not m.get("is_read"))
+        important_count = sum(1 for m in messages if m.get("is_starred") or "IMPORTANT" in m.get("labels", []))
 
         return {
-            "success": True,
-            "connected": provider_info.get("connected", False),
-            "provider": provider or "simulation",
+            "success": fetch_error is None,
+            "connected": fetch_error is None,
+            "provider": provider,
             "account_email": provider_info.get("account_email"),
             "folder": folder,
             "page": page,
             "page_size": page_size,
-            "total_count": len(filtered),
+            "total_count": len(messages),
             "unread_count": unread_count,
             "important_count": important_count,
-            "messages": paginated,
+            "messages": messages,
+            **({"error": fetch_error} if fetch_error else {}),
         }
 
     @staticmethod
@@ -1223,47 +1240,25 @@ class IntegrationsService:
         user_id: uuid.UUID,
         message_id: str,
     ) -> Dict[str, Any]:
-        """Fetch full email content, headers, attachments, and extracted actions."""
-        # Query unified emails
-        res = await IntegrationsService.fetch_unified_emails(db, user_id, folder="inbox", page_size=50)
+        """Fetch full email content and extract action items from genuine message body."""
+        res = await IntegrationsService.fetch_unified_emails(db, user_id, folder="inbox", page_size=25)
+        if not res.get("connected"):
+            return {"success": False, "error": res.get("error") or res.get("message") or "Email provider not connected."}
+
         found = next((m for m in res.get("messages", []) if m["id"] == message_id), None)
         if not found:
-            # Check other folders
-            res_all = await IntegrationsService.fetch_unified_emails(db, user_id, folder="important", page_size=50)
-            found = next((m for m in res_all.get("messages", []) if m["id"] == message_id), None)
+            return {"success": False, "error": f"Message '{message_id}' not found in synchronized mailbox."}
 
-        if not found:
-            found = {
-                "id": message_id,
-                "thread_id": f"th-{message_id}",
-                "sender": "notifications@service.com",
-                "sender_name": "Service Notification",
-                "recipient": "user@lifesync.ai",
-                "subject": "System Notification",
-                "body": "No additional email body available.",
-                "snippet": "No details available.",
-                "date": datetime.now(timezone.utc).isoformat(),
-                "is_read": True,
-                "is_starred": False,
-                "has_attachments": False,
-                "attachments": [],
-                "labels": ["INBOX"],
-                "source_provider": "google",
-            }
-
-        # Auto-extract potential action items & deadlines from body
-        action_items = []
-        deadlines = []
+        action_items: List[str] = []
+        deadlines: List[Dict[str, str]] = []
         body_lower = found.get("body", "").lower()
-        if "friday at 5" in body_lower or "friday 5:00 pm" in body_lower:
-            action_items.append("Submit updated resume & transcripts before Friday 5:00 PM")
-            deadlines.append({"title": "Placement Drive Registration", "deadline": "Friday 5:00 PM"})
-        if "tomorrow at 11" in body_lower or "project lab tomorrow" in body_lower:
-            action_items.append("Prepare DBMS interim report and architecture diagrams for lab review")
-            deadlines.append({"title": "DBMS Project Review", "deadline": "Tomorrow 11:00 AM"})
-        if "sync tomorrow at 3" in body_lower or "catch up tomorrow" in body_lower:
-            action_items.append("30-minute sync meeting with Rahul Gupta regarding roadmap")
-            deadlines.append({"title": "Roadmap Sync", "deadline": "Tomorrow 3:00 PM"})
+        for line in found.get("body", "").splitlines():
+            line_low = line.lower().strip()
+            if any(k in line_low for k in ("deadline", "due by", "submit", "before ", "action required")) and len(line.strip()) > 8:
+                action_items.append(line.strip()[:140])
+                deadlines.append({"title": found.get("subject", "Email Task")[:80], "deadline": "Check email"})
+                if len(action_items) >= 3:
+                    break
 
         return {
             "success": True,
@@ -1356,25 +1351,43 @@ class IntegrationsService:
         db: AsyncSession,
         user_id: uuid.UUID,
     ) -> Dict[str, Any]:
-        """Widget data for the Command Center."""
+        """Widget data for the Command Center computed strictly from connected real email messages."""
         emails_res = await IntegrationsService.fetch_unified_emails(db, user_id, folder="inbox", page_size=10)
+        if not emails_res.get("connected"):
+            return {
+                "connected": False,
+                "unread_count": 0,
+                "important_count": 0,
+                "unread_important_messages": [],
+                "emails_needing_reply": [],
+                "extracted_deadlines": [],
+                "connected_provider": emails_res.get("provider", "none"),
+                "account_email": None,
+            }
+
         messages = emails_res.get("messages", [])
-
-        unread_important = [m for m in messages if not m["is_read"] and (m["is_starred"] or "IMPORTANT" in m["labels"])]
-        needing_replies = [m for m in messages if any(w in m["subject"].lower() or w in m["snippet"].lower() for w in ["deadline", "review", "sync", "urgent"])]
-
+        unread_important = [m for m in messages if not m.get("is_read") and (m.get("is_starred") or "IMPORTANT" in m.get("labels", []))]
+        needing_replies = [
+            m for m in messages
+            if any(w in m.get("subject", "").lower() or w in m.get("snippet", "").lower() for w in ["deadline", "review", "sync", "urgent"])
+        ]
         extracted_deadlines = [
-            {"subject": "Campus Placement Drive", "deadline": "Friday 5:00 PM", "sender": "Placement Cell", "urgency": "urgent"},
-            {"subject": "DBMS Capstone Project Review", "deadline": "Tomorrow 11:00 AM", "sender": "Prof. Sharma", "urgency": "high"},
-            {"subject": "Core API Sync", "deadline": "Tomorrow 3:00 PM", "sender": "Rahul Gupta", "urgency": "medium"},
+            {
+                "subject": m.get("subject", ""),
+                "deadline": m.get("date", ""),
+                "sender": m.get("sender_name") or m.get("sender", ""),
+                "urgency": "high" if m.get("is_starred") else "medium",
+            }
+            for m in needing_replies[:3]
         ]
 
         return {
+            "connected": True,
             "unread_count": emails_res.get("unread_count", 0),
             "important_count": emails_res.get("important_count", 0),
             "unread_important_messages": unread_important[:3],
             "emails_needing_reply": needing_replies[:3],
             "extracted_deadlines": extracted_deadlines,
-            "connected_provider": emails_res.get("provider", "simulation"),
+            "connected_provider": emails_res.get("provider", "none"),
             "account_email": emails_res.get("account_email"),
         }
