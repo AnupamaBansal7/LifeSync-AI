@@ -14,8 +14,8 @@
 | **Phase 0** | Repository Audit & Implementation Planning | **VERIFIED** | Full audit & 9 living docs committed (`5c5f527`). |
 | **Phase 1** | Repair Critical Security & Deployment Defects | **VERIFIED** | Migrations `e5a7c9d1f3b5` & `f6b8d0e2a4c6`; `60 passed` in pytest; pushed to origin. Live external OAuth remains `UNVERIFIED` without keys. |
 | **Phase 2** | Eliminate Fake, Simulated & Misleading Functionality | **VERIFIED** | Removed fake project fallbacks, mock emails, silent SHA-256 embeddings, fake 7-day habit grid, unconditional automations, and fake frontend health payloads; `62 passed` in pytest; Vite build passed. |
-| **Phase 3** | Refactor Frontend Routing, State Management & Design System | **IN PROGRESS** | Next in sequence. |
-| **Phase 4** | Redesign the Today Dashboard | **NOT STARTED** | — |
+| **Phase 3** | Refactor Frontend Routing, State Management & Design System | **VERIFIED** | React Router v7 lazy routes, TanStack Query v5 hooks, semantic dark/light CSS tokens, reusable primitives, command palette, mobile nav bar; Vitest `3 passed`, `tsc -b && vite build` passed in `1.61s`, `oxlint` 0 errors. |
+| **Phase 4** | Redesign the Today Dashboard | **IN PROGRESS** | Next in sequence. |
 | **Phase 5** | Build the Universal Life Inbox | **NOT STARTED** | — |
 | **Phase 6** | Connect Tasks, Goals, Projects, Habits & Calendar (+ Focus & Events) | **NOT STARTED** | — |
 | **Phase 7** | Complete the Persistent AI Assistant Experience & RAG | **NOT STARTED** | — |

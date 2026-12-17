@@ -40,4 +40,11 @@ This log records **only actually executed commands** and observed outcomes. Unve
 | **Backend Pytest Suite** | `backend\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short` | **PASSED** | `62 passed, 32 warnings in 9.26s` (adds `test_no_mock_data.py` & `conftest.py` pool cleanup). |
 | **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.37s`. |
 
+### Phase 3 — Frontend Routing, State Management & Design System (2026-12-17)
+| Suite / Check | Exact Command | Outcome | Metrics & Observations |
+| :--- | :--- | :--- | :--- |
+| **Frontend Vitest Suite** | `npm --prefix frontend run test` | **PASSED** | `3 passed (3)` in `src/App.test.tsx` (`ThemeProvider`, `EmptyState`/`ErrorState`/`NotFoundPage`, `AuthScreen` in-memory token behavior). Requires running outside restricted sandbox (`BypassSandbox: true`) due to Vitest parent directory scan. |
+| **Frontend Build & Typecheck** | `npm --prefix frontend run build` | **PASSED** | `tsc -b && vite build` exited 0 in `1.61s`; 3099 modules transformed with code-split lazy route chunks (`index` bundle reduced from `1,635.85 kB` to `622.07 kB`). |
+| **Frontend Linter** | `npm --prefix frontend run lint` (`oxlint`) | **PASSED (with warnings)** | `0 errors, 29 warnings` across 45 files. |
+
 
