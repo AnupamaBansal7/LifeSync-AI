@@ -88,18 +88,23 @@ export const IntegrationsView: React.FC = () => {
     const item = integrations.find((i) => i.service === service);
     if (!item) return;
 
-    if (service === 'google') {
+    if (service === 'google' || service === 'microsoft') {
       try {
         setConnectingService(service);
-        const res = await api.post('/integrations/google/auth-url');
+        const res = await api.post(`/integrations/${service}/auth-url`);
         if (res.data.auth_url) {
-          // Open OAuth consent window or simulation popup
-          window.open(res.data.auth_url, '_blank', 'width=600,height=700');
-          showNotice('OAuth authorization window opened. Complete sign-in and refresh.', 'success');
+          sessionStorage.setItem('oauth_pending_service', service);
+          window.location.assign(res.data.auth_url);
+          return;
         }
+        showNotice(`No authorization URL returned for ${item.name}.`, 'error');
       } catch (err: any) {
-        // Fallback to dev connection modal
-        setConnectModalService(item);
+        const detail = err?.response?.data?.detail;
+        const envHint =
+          service === 'google'
+            ? 'Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env and restart the backend.'
+            : 'Configure MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET in .env and restart the backend.';
+        showNotice(detail ? `${detail} ${envHint}` : envHint, 'error');
       } finally {
         setConnectingService(null);
       }

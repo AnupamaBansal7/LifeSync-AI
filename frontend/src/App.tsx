@@ -78,6 +78,9 @@ const NotificationsView = lazy(() =>
 const AnalyticsView = lazy(() =>
   import('./components/analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
 );
+const OAuthCallbackView = lazy(() =>
+  import('./components/integrations/OAuthCallbackView').then((m) => ({ default: m.OAuthCallbackView }))
+);
 const IntegrationsView = lazy(() =>
   import('./components/integrations/IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
 );
@@ -768,6 +771,7 @@ const AuthenticatedShell: React.FC = () => {
                     }
                   />
                 </Route>
+                <Route path="/integrations/callback" element={<OAuthCallbackView />} />
                 <Route path="/integrations" element={<Navigate to="/settings/integrations" replace />} />
                 <Route path="/agents" element={<Navigate to="/settings/ai" replace />} />
                 <Route path="*" element={<NotFoundPage />} />
