@@ -1,7 +1,114 @@
 @import "tailwindcss";
 
+:root {
+  --bg: #F7F8FC;
+  --surface: #FFFFFF;
+  --surface-elevated: #EEF1F7;
+  --primary: #4F46E5;
+  --primary-hover: #4338CA;
+  --fg: #111827;
+  --fg-muted: #64748B;
+  --border: #E2E8F0;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #0B1020;
+  --surface: #131B2C;
+  --surface-elevated: #1D283A;
+  --primary: #818CF8;
+  --primary-hover: #6366F1;
+  --fg: #F1F5F9;
+  --fg-muted: #94A3B8;
+  --border: #253249;
+  color-scheme: dark;
+}
+
 @layer base {
-  body {
-    @apply bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30;
+  html, body {
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg);
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body ::selection {
+    background-color: rgba(129, 140, 248, 0.25);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+}
+
+/* Light theme compatibility bridge for existing Tailwind utility classes during incremental migration */
+html:not(.dark) body {
+  background-color: var(--bg);
+  color: var(--fg);
+}
+
+html:not(.dark) .ls-shell {
+  background-color: var(--bg);
+  color: var(--fg);
+}
+
+html:not(.dark) .ls-shell aside,
+html:not(.dark) .ls-shell header {
+  background-color: rgba(255, 255, 255, 0.94);
+  border-color: var(--border);
+  color: var(--fg);
+}
+
+html:not(.dark) .ls-shell .bg-slate-950,
+html:not(.dark) .ls-shell .bg-slate-950\/95,
+html:not(.dark) .ls-shell .bg-slate-950\/80,
+html:not(.dark) .ls-shell .bg-slate-950\/70,
+html:not(.dark) .ls-shell .bg-slate-950\/60,
+html:not(.dark) .ls-shell .bg-slate-950\/50 {
+  background-color: var(--surface-elevated);
+}
+
+html:not(.dark) .ls-shell .bg-slate-900,
+html:not(.dark) .ls-shell .bg-slate-900\/95,
+html:not(.dark) .ls-shell .bg-slate-900\/90,
+html:not(.dark) .ls-shell .bg-slate-900\/80,
+html:not(.dark) .ls-shell .bg-slate-900\/70,
+html:not(.dark) .ls-shell .bg-slate-900\/60,
+html:not(.dark) .ls-shell .bg-slate-900\/50,
+html:not(.dark) .ls-shell .bg-slate-900\/40 {
+  background-color: var(--surface);
+}
+
+html:not(.dark) .ls-shell .border-slate-800,
+html:not(.dark) .ls-shell .border-slate-800\/80,
+html:not(.dark) .ls-shell .border-slate-800\/60,
+html:not(.dark) .ls-shell .border-slate-700 {
+  border-color: var(--border);
+}
+
+html:not(.dark) .ls-shell .text-white,
+html:not(.dark) .ls-shell .text-slate-100,
+html:not(.dark) .ls-shell .text-slate-200 {
+  color: var(--fg);
+}
+
+html:not(.dark) .ls-shell .text-slate-300,
+html:not(.dark) .ls-shell .text-slate-400 {
+  color: var(--fg-muted);
+}
+
+html:not(.dark) .ls-shell .text-indigo-300,
+html:not(.dark) .ls-shell .text-indigo-400 {
+  color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
