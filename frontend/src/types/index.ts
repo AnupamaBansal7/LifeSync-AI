@@ -537,4 +537,50 @@ export interface AgentGreetingResponse {
   quick_suggestions: string[];
 }
 
+export type InboxEntityType =
+  | 'task'
+  | 'goal'
+  | 'project'
+  | 'habit'
+  | 'calendar_event'
+  | 'knowledge'
+  | 'reminder'
+  | 'note';
+
+export interface InboxItem {
+  id: string;
+  raw_content: string;
+  source: string;
+  attachments: Array<Record<string, any>>;
+  status:
+    | 'unprocessed'
+    | 'processing'
+    | 'needs_clarification'
+    | 'ready_for_review'
+    | 'converted'
+    | 'archived'
+    | 'failed';
+  proposed_entity_type?: InboxEntityType | null;
+  extracted_payload: {
+    proposed_entity_type?: InboxEntityType;
+    title?: string;
+    description?: string | null;
+    deadline_iso?: string | null;
+    estimated_minutes?: number | null;
+    project_id?: string | null;
+    goal_id?: string | null;
+    role_context?: string;
+    priority?: 'low' | 'medium' | 'high' | 'urgent';
+    confidence?: number;
+    ambiguities?: string[];
+    classified_by?: string;
+  };
+  converted_entity_type?: InboxEntityType | null;
+  converted_entity_id?: string | null;
+  processing_history: Array<Record<string, any>>;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 

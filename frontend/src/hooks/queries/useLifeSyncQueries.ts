@@ -10,6 +10,7 @@ import type {
   DashboardSummary,
   Goal,
   Habit,
+  InboxItem,
   KnowledgeDocument,
   Memory,
   Notification,
@@ -235,4 +236,60 @@ export function useTaskMutations(activeRole: string) {
   });
 
   return { createTask, updateTask, deleteTask };
+}
+
+export function useInboxQuery(statusFilter = 'all', enabled = true) {
+  return useQuery<InboxItem[]>({
+    queryKey: queryKeys.inbox.list(statusFilter),
+    queryFn: async ({ signal }) => {
+      const params = statusFilter && statusFilter !== 'all' ? { status: statusFilter } : {};
+      const { data } = await api.get('/inbox', { params, signal });
+      return data;
+    },
+    enabled,
+  });
+}
+
+export function useInboxMutations() {
+  const qc = useQueryClient();
+
+  const invalidateInboxAndDomains = () => {
+    qc.invalidateQueries({ queryKey: ['inbox'] });
+    qc.invalidateQueries({ queryKey: ['tasks'] });
+    qc.invalidateQueries({ queryKey: ['goals'] });
+    qc.invalidateQueries({ queryKey: ['projects'] });
+    qc.invalidateQueries({ queryKey: ['habits'] });
+    qc.invalidateQueries({ queryKey: ['calendar'] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+  };
+
+  const capture = useMutation({
+    mutationFn: (payload: { raw_content: string; source?: string; auto_classify?: boolean }) =>
+      api.post('/inbox', payload).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['inbox'] }),
+  });
+
+  const classify = useMutation({
+    mutationFn: (id: string) => api.post(`/inbox/${id}/classify`).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['inbox'] }),
+  });
+
+  const updateItem = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: any }) =>
+      api.patch(`/inbox/${id}`, payload).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['inbox'] }),
+  });
+
+  const convert = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: any }) =>
+      api.post(`/inbox/${id}/convert`, payload).then((r) => r.data),
+    onSuccess: invalidateInboxAndDomains,
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/inbox/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['inbox'] }),
+  });
+
+  return { capture, classify, updateItem, convert, remove };
 }

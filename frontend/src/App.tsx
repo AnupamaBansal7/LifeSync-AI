@@ -21,6 +21,8 @@ import {
   useEventsQuery,
   useGoalsQuery,
   useHabitsQuery,
+  useInboxMutations,
+  useInboxQuery,
   useKnowledgeDocsQuery,
   useMemoriesQuery,
   useNotificationsQuery,
@@ -37,6 +39,7 @@ import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 import { FloatingAIPet } from './components/pet/FloatingAIPet';
 import { NotFoundPage } from './components/shared/NotFoundPage';
 import { RouteErrorBoundary } from './components/shared/RouteErrorBoundary';
+import { QuickCaptureModal } from './components/inbox/QuickCaptureModal';
 import { Card, SkeletonBlock } from './components/ui/Primitives';
 import type { AICoreStatus } from './types';
 
@@ -44,6 +47,7 @@ import type { AICoreStatus } from './types';
 const PersonalizedDashboard = lazy(() =>
   import('./components/dashboard/PersonalizedDashboard').then((m) => ({ default: m.PersonalizedDashboard }))
 );
+const InboxView = lazy(() => import('./components/inbox/InboxView').then((m) => ({ default: m.InboxView })));
 const TasksView = lazy(() => import('./components/tasks/TasksView').then((m) => ({ default: m.TasksView })));
 const MyWorkspaceView = lazy(() =>
   import('./components/workspace/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView }))
@@ -100,6 +104,7 @@ const AuthenticatedShell: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [aiCoreStatus, setAiCoreStatus] = useState<AICoreStatus>('idle');
   const [onboardingBusy, setOnboardingBusy] = useState(false);
 
@@ -125,8 +130,10 @@ const AuthenticatedShell: React.FC = () => {
   const approvalsQ = useApprovalsQuery(enabled);
   const catalogQ = useAgentCatalogQuery(enabled);
   const runsQ = useAgentRunsQuery(enabled);
+  const inboxQ = useInboxQuery('all', enabled);
 
   const taskMutations = useTaskMutations(activeRole);
+  const inboxMutations = useInboxMutations();
   const approvals = approvalsQ.data || [];
   const notifications = notificationsQ.data || [];
 
@@ -135,6 +142,10 @@ const AuthenticatedShell: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setQuickCaptureOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -247,7 +258,7 @@ const AuthenticatedShell: React.FC = () => {
           activeRole={activeRole}
           onSelectRole={setActiveRole}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onOpenQuickCapture={() => navigate('/inbox')}
+          onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenAssistant={() => navigate('/assistant')}
           onLogout={logout}
@@ -295,7 +306,7 @@ const AuthenticatedShell: React.FC = () => {
                         qc.invalidateQueries({ queryKey: ['calendar'] });
                         qc.invalidateQueries({ queryKey: ['dashboard'] });
                       }}
-                      onQuickCapture={() => navigate('/inbox')}
+                      onQuickCapture={() => setQuickCaptureOpen(true)}
                       onReprioritize={() => {
                         navigate('/assistant');
                         handleSendMessage('Plan my day around my calendar and priority tasks');
@@ -306,19 +317,19 @@ const AuthenticatedShell: React.FC = () => {
                 <Route
                   path="/inbox"
                   element={
-                    <Card className="space-y-3">
-                      <h2 className="text-lg font-semibold text-[var(--fg)]">Universal Life Inbox</h2>
-                      <p className="text-xs text-[var(--fg-muted)]">
-                        Capture notes, ideas, commitments, and URLs here. Full AI triage and multi-domain conversion activates in Phase 5.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/tasks')}
-                        className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-medium cursor-pointer"
-                      >
-                        Go to Tasks
-                      </button>
-                    </Card>
+                    <InboxView
+                      items={inboxQ.data || []}
+                      isLoading={inboxQ.isLoading}
+                      isError={inboxQ.isError}
+                      activeRole={activeRole}
+                      onRetryLoad={() => inboxQ.refetch()}
+                      onCapture={(payload) => inboxMutations.capture.mutateAsync(payload)}
+                      onClassify={(id) => inboxMutations.classify.mutateAsync(id)}
+                      onUpdateItem={(id, payload) => inboxMutations.updateItem.mutateAsync({ id, payload })}
+                      onConvert={(id, payload) => inboxMutations.convert.mutateAsync({ id, payload })}
+                      onDelete={(id) => inboxMutations.remove.mutateAsync(id)}
+                      onNavigateTab={navigateTab}
+                    />
                   }
                 />
                 <Route
@@ -582,8 +593,21 @@ const AuthenticatedShell: React.FC = () => {
         onClose={() => setCommandPaletteOpen(false)}
         onSelectTab={navigateTab}
         onSelectRole={setActiveRole}
-        onOpenQuickCapture={() => navigate('/inbox')}
+        onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         availableRoles={availableRoleSlugs}
+      />
+
+      <QuickCaptureModal
+        isOpen={quickCaptureOpen}
+        onClose={() => setQuickCaptureOpen(false)}
+        onOpenInbox={() => navigate('/inbox')}
+        onCapture={async (rawContent) => {
+          await inboxMutations.capture.mutateAsync({
+            raw_content: rawContent,
+            source: 'quick_capture',
+            auto_classify: true,
+          });
+        }}
       />
 
       <MobileNavBar onOpenMenu={() => setMobileMenuOpen(true)} />
