@@ -1,9 +1,9 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import confetti from 'canvas-confetti';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { api } from './lib/api';
+import { api, getAccessToken } from './lib/api';
 import { queryKeys } from './lib/queryKeys';
 import { AuthProvider, useAuth } from './app/providers/AuthProvider';
 import { QueryProvider } from './app/providers/QueryProvider';
@@ -128,8 +128,10 @@ const AuthenticatedShell: React.FC = () => {
 
   // Assistant Chat State
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<any[]>([]);
   const [chatHistory, setChatHistory] = useState<any[]>([]);
   const [agentBusy, setAgentBusy] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Independent Feature Queries
   const enabled = Boolean(user?.is_onboarded);
@@ -193,44 +195,158 @@ const AuthenticatedShell: React.FC = () => {
     }
   };
 
+  const loadConversations = async () => {
+    try {
+      const res = await api.get('/agents/conversations');
+      setConversations(res.data || []);
+    } catch {
+      // ignore initial conversation list errors
+    }
+  };
+
+  const selectConversation = async (id: string) => {
+    setConversationId(id);
+    try {
+      const res = await api.get(`/agents/conversations/${id}/messages`);
+      setChatHistory(
+        (res.data || []).map((m: any) => ({
+          sender: m.sender,
+          content: m.content,
+          ...(m.structured_payload || {}),
+        }))
+      );
+      navigate(`/assistant/${id}`);
+    } catch {
+      setChatHistory([]);
+    }
+  };
+
+  useEffect(() => {
+    if (user?.is_onboarded) {
+      loadConversations();
+    }
+  }, [user?.is_onboarded]);
+
+  const handleStopGeneration = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setAgentBusy(false);
+    setAiCoreStatus('idle');
+  };
+
   const handleSendMessage = async (msg: string, role?: string) => {
     const text = msg.trim();
     if (!text || agentBusy) return;
     setAgentBusy(true);
     setAiCoreStatus('thinking');
     setChatHistory((prev) => [...prev, { sender: 'user', content: text }]);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      const res = await api.post('/agents/chat', {
-        message: text,
-        conversation_id: conversationId,
-        active_role: role || activeRole,
-      });
-      setConversationId(res.data.conversation_id);
-      setAiCoreStatus('completed');
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          sender: 'assistant',
-          content: res.data.reply,
-          intent: res.data.detected_intent,
-          latency_ms: res.data.latency_ms,
-          steps: res.data.steps,
-          approvals: res.data.pending_approvals,
-          clarification_card: res.data.clarification_card,
-          transaction_plan: res.data.transaction_plan,
-          spoken_reply: res.data.spoken_reply,
-          agent_trace: res.data.agent_trace,
+      const token = getAccessToken();
+      const response = await fetch('/api/v1/agents/chat/stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-      ]);
+        body: JSON.stringify({
+          message: text,
+          conversation_id: conversationId,
+          active_role: role || activeRole,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      // Stream progressive chunks into the live assistant bubble
+      setChatHistory((prev) => [...prev, { sender: 'assistant', content: '' }]);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalPayload: any = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() || '';
+        for (const evt of events) {
+          const line = evt.trim();
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          const parsed = JSON.parse(jsonStr);
+          if (parsed.type === 'meta' && parsed.conversation_id) {
+            setConversationId(parsed.conversation_id);
+          } else if (parsed.type === 'delta' && parsed.chunk) {
+            setChatHistory((prev) => {
+              const next = [...prev];
+              const lastIdx = next.length - 1;
+              if (lastIdx >= 0 && next[lastIdx].sender === 'assistant') {
+                next[lastIdx] = {
+                  ...next[lastIdx],
+                  content: (next[lastIdx].content || '') + parsed.chunk,
+                };
+              }
+              return next;
+            });
+          } else if (parsed.type === 'done') {
+            finalPayload = parsed.payload;
+          }
+        }
+      }
+
+      if (finalPayload) {
+        setConversationId(finalPayload.conversation_id);
+        setAiCoreStatus('completed');
+        setChatHistory((prev) => {
+          const next = [...prev];
+          const lastIdx = next.length - 1;
+          const richMsg = {
+            sender: 'assistant',
+            content: finalPayload.reply,
+            intent: finalPayload.detected_intent,
+            latency_ms: finalPayload.latency_ms,
+            steps: finalPayload.steps,
+            approvals: finalPayload.pending_approvals,
+            clarification_card: finalPayload.clarification_card,
+            transaction_plan: finalPayload.transaction_plan,
+            spoken_reply: finalPayload.spoken_reply,
+            agent_trace: finalPayload.agent_trace,
+          };
+          if (lastIdx >= 0 && next[lastIdx].sender === 'assistant') next[lastIdx] = richMsg;
+          else next.push(richMsg);
+          return next;
+        });
+      }
+      await loadConversations();
       await qc.invalidateQueries();
-    } catch {
-      setAiCoreStatus('error');
-      setChatHistory((prev) => [
-        ...prev,
-        { sender: 'assistant', content: 'Error communicating with LifeSync Orchestrator.' },
-      ]);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setAiCoreStatus('idle');
+      } else {
+        setAiCoreStatus('error');
+        setChatHistory((prev) => [
+          ...prev,
+          { sender: 'assistant', content: 'Error communicating with LifeSync Orchestrator.', isError: true },
+        ]);
+      }
     } finally {
+      abortControllerRef.current = null;
       setAgentBusy(false);
+    }
+  };
+
+  const handleRetryLast = () => {
+    const lastUser = [...chatHistory].reverse().find((m) => m.sender === 'user');
+    if (lastUser?.content) {
+      handleSendMessage(lastUser.content, activeRole);
     }
   };
 
@@ -470,11 +586,41 @@ const AuthenticatedShell: React.FC = () => {
                       chatHistory={chatHistory}
                       agentBusy={agentBusy}
                       onSendMessage={handleSendMessage}
+                      onStopGeneration={handleStopGeneration}
+                      onRetryLast={handleRetryLast}
                       pendingApprovals={approvals}
                       onDecideApproval={handleDecideApproval}
                       activeRole={activeRole}
                       onSelectRole={setActiveRole}
                       availableRoles={availableRoleSlugs}
+                      conversations={conversations}
+                      activeConversationId={conversationId}
+                      onSelectConversation={selectConversation}
+                      onNewConversation={() => {
+                        setConversationId(null);
+                        setChatHistory([]);
+                        navigate('/assistant');
+                      }}
+                      onRenameConversation={async (id, title) => {
+                        await api.patch(`/agents/conversations/${id}`, { title });
+                        await loadConversations();
+                      }}
+                      onArchiveConversation={async (id) => {
+                        await api.patch(`/agents/conversations/${id}`, { is_archived: true });
+                        if (conversationId === id) {
+                          setConversationId(null);
+                          setChatHistory([]);
+                        }
+                        await loadConversations();
+                      }}
+                      onDeleteConversation={async (id) => {
+                        await api.delete(`/agents/conversations/${id}`);
+                        if (conversationId === id) {
+                          setConversationId(null);
+                          setChatHistory([]);
+                        }
+                        await loadConversations();
+                      }}
                     />
                   }
                 />
@@ -485,13 +631,34 @@ const AuthenticatedShell: React.FC = () => {
                       memories={memoriesQ.data || []}
                       knowledgeDocs={knowledgeQ.data || []}
                       activeRole={activeRole}
+                      memoryEnabled={user?.preferences?.memory_enabled ?? true}
+                      onToggleMemoryEnabled={async (next) => {
+                        await api.post('/memory/settings', { memory_enabled: next });
+                        await reloadUser();
+                      }}
                       onAddMemory={async (payload) => {
                         await api.post('/memory', payload);
+                        qc.invalidateQueries({ queryKey: queryKeys.memory.list });
+                      }}
+                      onUpdateMemory={async (id, payload) => {
+                        await api.patch(`/memory/${id}`, payload);
+                        qc.invalidateQueries({ queryKey: queryKeys.memory.list });
+                      }}
+                      onDeleteMemory={async (id) => {
+                        await api.delete(`/memory/${id}`);
                         qc.invalidateQueries({ queryKey: queryKeys.memory.list });
                       }}
                       onIngestKnowledge={async (payload) => {
                         await api.post('/knowledge/ingest', payload);
                         qc.invalidateQueries({ queryKey: queryKeys.memory.knowledge });
+                      }}
+                      onDeleteKnowledge={async (id) => {
+                        await api.delete(`/knowledge/${id}`);
+                        qc.invalidateQueries({ queryKey: queryKeys.memory.knowledge });
+                      }}
+                      onSearchKnowledge={async (query) => {
+                        const res = await api.get(`/knowledge/search?q=${encodeURIComponent(query)}`);
+                        return res.data;
                       }}
                       onSearchMemories={async (query) => {
                         const res = await api.get(`/memory/search?q=${encodeURIComponent(query)}`);

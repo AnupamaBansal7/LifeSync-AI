@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import {
   Brain,
+  Check,
+  Edit3,
   FileText,
   Plus,
   Search,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type { KnowledgeDocument, Memory } from '../../types';
@@ -12,22 +15,37 @@ interface MemoryViewProps {
   memories: Memory[];
   knowledgeDocs: KnowledgeDocument[];
   activeRole: string;
+  memoryEnabled?: boolean;
+  onToggleMemoryEnabled?: (enabled: boolean) => Promise<void>;
   onAddMemory: (memory: any) => Promise<void>;
+  onUpdateMemory?: (id: string, payload: any) => Promise<void>;
+  onDeleteMemory?: (id: string) => Promise<void>;
   onSearchMemories: (q: string) => Promise<Memory[]>;
   onIngestKnowledge: (doc: any) => Promise<void>;
+  onDeleteKnowledge?: (id: string) => Promise<void>;
+  onSearchKnowledge?: (q: string) => Promise<any[]>;
 }
 
 export const MemoryView: React.FC<MemoryViewProps> = ({
   memories,
   knowledgeDocs,
   activeRole,
+  memoryEnabled = true,
+  onToggleMemoryEnabled,
   onAddMemory,
+  onUpdateMemory,
+  onDeleteMemory,
   onSearchMemories,
   onIngestKnowledge,
+  onDeleteKnowledge,
+  onSearchKnowledge,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Memory[] | null>(null);
+  const [ragCitations, setRagCitations] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editingMemText, setEditingMemText] = useState('');
 
   // New Memory Modal
   const [showAddModal, setShowAddModal] = useState(false);
@@ -52,6 +70,10 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     try {
       const res = await onSearchMemories(searchQuery);
       setSearchResults(res);
+      if (onSearchKnowledge) {
+        const cites = await onSearchKnowledge(searchQuery);
+        setRagCitations(cites || []);
+      }
     } finally {
       setSearching(false);
     }
@@ -102,6 +124,19 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
+          {onToggleMemoryEnabled && (
+            <button
+              type="button"
+              onClick={() => onToggleMemoryEnabled(!memoryEnabled)}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                memoryEnabled
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+              }`}
+            >
+              {memoryEnabled ? 'Memory Active' : 'Memory Disabled'}
+            </button>
+          )}
           <button
             onClick={() => setShowDocModal(true)}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold transition cursor-pointer"
@@ -187,12 +222,59 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
                   </div>
 
                   <p className="text-xs sm:text-sm text-slate-200 leading-relaxed font-sans">
-                    {mem.content}
+                    {editingMemId === mem.id ? (
+                      <span className="flex gap-2">
+                        <input
+                          value={editingMemText}
+                          onChange={(e) => setEditingMemText(e.target.value)}
+                          className="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (onUpdateMemory && editingMemText.trim()) {
+                              await onUpdateMemory(mem.id, { content: editingMemText.trim() });
+                            }
+                            setEditingMemId(null);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs cursor-pointer flex items-center gap-1"
+                        >
+                          <Check className="w-3 h-3" /> Save
+                        </button>
+                      </span>
+                    ) : (
+                      mem.content
+                    )}
                   </p>
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-800/60 text-[10px] text-slate-400">
                     <span className="capitalize">Role Context: {mem.role_context}</span>
-                    <span className="font-mono">{new Date(mem.created_at).toLocaleDateString()}</span>
+                    <div className="flex items-center gap-2">
+                      {onUpdateMemory && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMemId(mem.id);
+                            setEditingMemText(mem.content);
+                          }}
+                          title="Edit memory"
+                          className="hover:text-indigo-300 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {onDeleteMemory && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMemory(mem.id)}
+                          title="Delete memory"
+                          className="hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <span className="font-mono">{new Date(mem.created_at).toLocaleDateString()}</span>
+                    </div>
                   </div>
                 </div>
               ))
@@ -218,7 +300,19 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
                   key={doc.id}
                   className="p-3.5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-1.5"
                 >
-                  <div className="font-semibold text-xs text-slate-200 truncate">{doc.title}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-xs text-slate-200 truncate">{doc.title}</div>
+                    {onDeleteKnowledge && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteKnowledge(doc.id)}
+                        title="Delete document"
+                        className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed font-sans">
                     {doc.content}
                   </p>
@@ -229,6 +323,22 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
               ))
             )}
           </div>
+
+          {ragCitations.length > 0 && (
+            <div className="space-y-2 pt-3 border-t border-slate-800">
+              <div className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
+                Retrieved Citations ({ragCitations.length})
+              </div>
+              {ragCitations.map((c, idx) => (
+                <div key={idx} className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] space-y-1">
+                  <div className="font-semibold text-indigo-300">
+                    {c.title} ({c.retrieval_mode})
+                  </div>
+                  <div className="text-slate-400 line-clamp-2">{c.snippet || c.content}</div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

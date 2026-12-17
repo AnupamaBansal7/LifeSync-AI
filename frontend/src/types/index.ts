@@ -41,6 +41,7 @@ export interface UserPreference {
   theme: 'dark' | 'light';
   reduced_motion: boolean;
   ai_auto_approve_low_risk: boolean;
+  memory_enabled?: boolean;
   training_data_opt_in: boolean;
   notification_settings: Record<string, boolean>;
 }
