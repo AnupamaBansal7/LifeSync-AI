@@ -1,306 +1,181 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import confetti from 'canvas-confetti';
-import { Sparkles } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 
+import { api } from './lib/api';
+import { queryKeys } from './lib/queryKeys';
+import { AuthProvider, useAuth } from './app/providers/AuthProvider';
+import { QueryProvider } from './app/providers/QueryProvider';
+import { ThemeProvider, useTheme } from './app/providers/ThemeProvider';
+import { AuthScreen } from './app/routes/AuthScreen';
+import { SettingsLayout } from './app/routes/SettingsLayout';
 import {
-  api,
-  clearAccessToken,
-  refreshAccessTokenSingleFlight,
-  registerSessionExpiredHandler,
-  setAccessToken,
-} from './lib/api';
-import type {
-  ActionApproval,
-  AgentRun,
-  AICoreStatus,
-  AutomationRule,
-  CalendarEvent,
-  DailyPlan,
-  DashboardSummary,
-  Goal,
-  Habit,
-  KnowledgeDocument,
-  Memory,
-  Notification,
-  Role,
-  Task,
-  User,
-} from './types';
+  useAgentCatalogQuery,
+  useAgentRunsQuery,
+  useApprovalsQuery,
+  useAutomationsQuery,
+  useAutomationTemplatesQuery,
+  useDailyPlansQuery,
+  useDashboardSummaryQuery,
+  useEventsQuery,
+  useGoalsQuery,
+  useHabitsQuery,
+  useKnowledgeDocsQuery,
+  useMemoriesQuery,
+  useNotificationsQuery,
+  useOverviewAnalyticsQuery,
+  useTaskMutations,
+  useTasksQuery,
+} from './hooks/queries/useLifeSyncQueries';
 
-// Layout & Workspaces
-import { AgentsCatalog } from './components/agents/AgentsCatalog';
-import { AnalyticsView } from './components/analytics/AnalyticsView';
-import { AIAssistantWorkspace } from './components/assistant/AIAssistantWorkspace';
-import { AutomationsView } from './components/automations/AutomationsView';
-import { CalendarView } from './components/calendar/CalendarView';
-import { PersonalizedDashboard } from './components/dashboard/PersonalizedDashboard';
-import { EmailView } from './components/email/EmailView';
-import { GoalsView } from './components/goals/GoalsView';
-import { HabitsView } from './components/habits/HabitsView';
-import { IntegrationsView } from './components/integrations/IntegrationsView';
 import { CommandPalette } from './components/layout/CommandPalette';
+import { MobileNavBar } from './components/layout/MobileNavBar';
 import { Navbar } from './components/layout/Navbar';
-import type { NavTab } from './components/layout/Sidebar';
-import { Sidebar } from './components/layout/Sidebar';
-import { MemoryView } from './components/memory/MemoryView';
-import { NotificationsView } from './components/notifications/NotificationsView';
+import { NAV_TAB_TO_PATH, Sidebar, type NavTab } from './components/layout/Sidebar';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 import { FloatingAIPet } from './components/pet/FloatingAIPet';
-import { SettingsView } from './components/settings/SettingsView';
-import { TasksView } from './components/tasks/TasksView';
-import { MyWorkspaceView } from './components/workspace/MyWorkspaceView';
+import { NotFoundPage } from './components/shared/NotFoundPage';
+import { RouteErrorBoundary } from './components/shared/RouteErrorBoundary';
+import { Card, SkeletonBlock } from './components/ui/Primitives';
+import type { AICoreStatus } from './types';
 
-export default function App() {
-  const [token, setToken] = useState<string | null>(null);
-  const [authBootstrapping, setAuthBootstrapping] = useState<boolean>(true);
-  const [user, setUser] = useState<User | null>(null);
-  const [rolesCatalog, setRolesCatalog] = useState<Role[]>([]);
-  const [activeRole, setActiveRole] = useState<string>('personal');
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+// Route-level code-split modules
+const PersonalizedDashboard = lazy(() =>
+  import('./components/dashboard/PersonalizedDashboard').then((m) => ({ default: m.PersonalizedDashboard }))
+);
+const TasksView = lazy(() => import('./components/tasks/TasksView').then((m) => ({ default: m.TasksView })));
+const MyWorkspaceView = lazy(() =>
+  import('./components/workspace/MyWorkspaceView').then((m) => ({ default: m.MyWorkspaceView }))
+);
+const CalendarView = lazy(() =>
+  import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView }))
+);
+const GoalsView = lazy(() => import('./components/goals/GoalsView').then((m) => ({ default: m.GoalsView })));
+const HabitsView = lazy(() => import('./components/habits/HabitsView').then((m) => ({ default: m.HabitsView })));
+const AIAssistantWorkspace = lazy(() =>
+  import('./components/assistant/AIAssistantWorkspace').then((m) => ({ default: m.AIAssistantWorkspace }))
+);
+const AgentsCatalog = lazy(() =>
+  import('./components/agents/AgentsCatalog').then((m) => ({ default: m.AgentsCatalog }))
+);
+const AutomationsView = lazy(() =>
+  import('./components/automations/AutomationsView').then((m) => ({ default: m.AutomationsView }))
+);
+const MemoryView = lazy(() => import('./components/memory/MemoryView').then((m) => ({ default: m.MemoryView })));
+const EmailView = lazy(() => import('./components/email/EmailView').then((m) => ({ default: m.EmailView })));
+const NotificationsView = lazy(() =>
+  import('./components/notifications/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
+const AnalyticsView = lazy(() =>
+  import('./components/analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
+);
+const IntegrationsView = lazy(() =>
+  import('./components/integrations/IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+
+const RouteLoadingFallback: React.FC = () => (
+  <div className="space-y-4 py-4">
+    <SkeletonBlock className="h-10 w-64" />
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <SkeletonBlock className="h-32" />
+      <SkeletonBlock className="h-32" />
+      <SkeletonBlock className="h-32" />
+    </div>
+  </div>
+);
+
+const AuthenticatedShell: React.FC = () => {
+  const { user, rolesCatalog, logout, reloadUser } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const primaryRole = user?.roles?.find((r) => r.is_primary)?.role?.slug || 'personal';
+  const [activeRole, setActiveRole] = useState<string>(primaryRole);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [aiCoreStatus, setAiCoreStatus] = useState<AICoreStatus>('idle');
-  const [loading, setLoading] = useState(false);
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
 
-  // Auth Form State
-  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [authFullName, setAuthFullName] = useState('');
-  const [resetToken, setResetToken] = useState('');
-  const [authNotice, setAuthNotice] = useState('');
-  const [authError, setAuthError] = useState('');
-
-  // Domain States
-  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
-  const [overviewAnalytics, setOverviewAnalytics] = useState<any>(null);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [goals, setGoals] = useState<Goal[]>([]);
-  const [habits, setHabits] = useState<Habit[]>([]);
-  const [events, setEvents] = useState<CalendarEvent[]>([]);
-  const [dailyPlans, setDailyPlans] = useState<DailyPlan[]>([]);
-  const [memories, setMemories] = useState<Memory[]>([]);
-  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocument[]>([]);
-  const [automations, setAutomations] = useState<AutomationRule[]>([]);
-  const [automationTemplates, setAutomationTemplates] = useState<any[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [approvals, setApprovals] = useState<ActionApproval[]>([]);
-  const [agentCatalog, setAgentCatalog] = useState<any[]>([]);
-  const [agentRuns, setAgentRuns] = useState<AgentRun[]>([]);
-
-  // AI Assistant Chat State
+  // Assistant Chat State
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<any[]>([]);
   const [agentBusy, setAgentBusy] = useState(false);
 
-  // --- INITIAL DATA LOADING ---
-  const loadUserData = async () => {
-    try {
-      const [meRes, catRes] = await Promise.all([
-        api.get('/auth/me'),
-        api.get('/users/roles/catalog'),
-      ]);
-      setUser(meRes.data);
-      setRolesCatalog(catRes.data);
+  // Independent Feature Queries
+  const enabled = Boolean(user?.is_onboarded);
+  const dashboardQ = useDashboardSummaryQuery(activeRole, enabled);
+  const analyticsQ = useOverviewAnalyticsQuery(enabled);
+  const tasksQ = useTasksQuery(activeRole, enabled);
+  const goalsQ = useGoalsQuery(activeRole, enabled);
+  const habitsQ = useHabitsQuery(activeRole, enabled);
+  const eventsQ = useEventsQuery(activeRole, enabled);
+  const plansQ = useDailyPlansQuery(enabled);
+  const memoriesQ = useMemoriesQuery(enabled);
+  const knowledgeQ = useKnowledgeDocsQuery(enabled);
+  const automationsQ = useAutomationsQuery(enabled);
+  const templatesQ = useAutomationTemplatesQuery(enabled);
+  const notificationsQ = useNotificationsQuery(enabled);
+  const approvalsQ = useApprovalsQuery(enabled);
+  const catalogQ = useAgentCatalogQuery(enabled);
+  const runsQ = useAgentRunsQuery(enabled);
 
-      if (meRes.data.is_onboarded) {
-        const primary = meRes.data.roles?.find((r: any) => r.is_primary)?.role?.slug || 'personal';
-        setActiveRole(primary);
-        await refreshAllData(primary);
-      }
-    } catch {
-      handleLogout();
-    }
-  };
-
-  const refreshAllData = async (roleFilter: string) => {
-    const q = roleFilter !== 'all' ? `?role_context=${roleFilter}` : '';
-    try {
-      const [
-        dashRes,
-        ovRes,
-        tRes,
-        gRes,
-        hRes,
-        evRes,
-        dpRes,
-        memRes,
-        kRes,
-        autoRes,
-        autoTmplRes,
-        notifRes,
-        appRes,
-        agentsRes,
-        runsRes,
-      ] = await Promise.all([
-        api.get(`/dashboard/summary${q}`),
-        api.get('/analytics/overview'),
-        api.get(`/tasks${q}`),
-        api.get(`/goals${q}`),
-        api.get(`/habits${q}`),
-        api.get(`/calendar/events${q}`),
-        api.get('/calendar/daily-plans'),
-        api.get('/memory'),
-        api.get('/knowledge'),
-        api.get('/automations'),
-        api.get('/automations/templates'),
-        api.get('/analytics/notifications'),
-        api.get('/agents/approvals?status_filter=pending'),
-        api.get('/agents/catalog'),
-        api.get('/agents/runs?limit=15'),
-      ]);
-
-      setDashboardSummary(dashRes.data);
-      setOverviewAnalytics(ovRes.data);
-      setTasks(tRes.data);
-      setGoals(gRes.data);
-      setHabits(hRes.data);
-      setEvents(evRes.data);
-      setDailyPlans(dpRes.data);
-      setMemories(memRes.data);
-      setKnowledgeDocs(kRes.data);
-      setAutomations(autoRes.data);
-      setAutomationTemplates(autoTmplRes.data);
-      setNotifications(notifRes.data);
-      setApprovals(appRes.data);
-      setAgentCatalog(agentsRes.data);
-      setAgentRuns(runsRes.data);
-    } catch {
-      // Keep existing state on transient failures
-    }
-  };
+  const taskMutations = useTaskMutations(activeRole);
+  const approvals = approvalsQ.data || [];
+  const notifications = notificationsQ.data || [];
 
   useEffect(() => {
-    registerSessionExpiredHandler(() => {
-      clearAccessToken();
-      setToken(null);
-      setUser(null);
-      setDashboardSummary(null);
-      setChatHistory([]);
-    });
-
-    let mounted = true;
-    (async () => {
-      const refreshed = await refreshAccessTokenSingleFlight();
-      if (mounted && refreshed) {
-        setToken(refreshed);
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
       }
-      if (mounted) {
-        setAuthBootstrapping(false);
-      }
-    })();
-
-    return () => {
-      mounted = false;
     };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
   }, []);
 
   useEffect(() => {
-    if (token) loadUserData();
-  }, [token]);
-
-  useEffect(() => {
-    if (user?.is_onboarded) {
-      refreshAllData(activeRole);
-    }
-  }, [activeRole]);
-
-  useEffect(() => {
-    if (agentBusy) {
-      setAiCoreStatus('processing');
-    } else if (approvals.length > 0) {
-      setAiCoreStatus('awaiting_approval');
-    } else {
-      setAiCoreStatus('idle');
-    }
+    if (agentBusy) setAiCoreStatus('processing');
+    else if (approvals.length > 0) setAiCoreStatus('awaiting_approval');
+    else setAiCoreStatus('idle');
   }, [agentBusy, approvals.length]);
 
-  // --- AUTH ACTIONS ---
-  const handleAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    setAuthNotice('');
-    setLoading(true);
-    try {
-      if (authMode === 'forgot') {
-        const res = await api.post('/auth/forgot-password', { email: authEmail });
-        setAuthNotice(res.data.message || 'Reset instructions issued.');
-        if (res.data.reset_token_preview) {
-          setResetToken(res.data.reset_token_preview);
-          setAuthMode('reset');
-        }
-        return;
-      }
-      if (authMode === 'reset') {
-        await api.post('/auth/reset-password', {
-          token: resetToken,
-          new_password: authPassword,
-        });
-        setAuthNotice('Password reset complete. You can sign in now.');
-        setAuthMode('login');
-        setAuthPassword('');
-        return;
-      }
-
-      const endpoint = authMode === 'register' ? '/auth/register' : '/auth/login';
-      const body =
-        authMode === 'register'
-          ? { email: authEmail, password: authPassword, full_name: authFullName }
-          : { email: authEmail, password: authPassword };
-      const res = await api.post(endpoint, body);
-      const accToken = res.data.tokens.access_token;
-      setAccessToken(accToken);
-      setToken(accToken);
-    } catch (err: any) {
-      setAuthError(err.response?.data?.detail || 'Authentication failed. Please verify credentials.');
-    } finally {
-      setLoading(false);
-    }
+  const navigateTab = (tab: NavTab | string) => {
+    const path = NAV_TAB_TO_PATH[tab as NavTab] || (String(tab).startsWith('/') ? String(tab) : `/${tab}`);
+    navigate(path);
   };
 
-  const handleLogout = async () => {
-    try {
-      await api.post('/auth/logout');
-    } catch {
-      // Clear local session state regardless of network result
-    }
-    clearAccessToken();
-    setToken(null);
-    setUser(null);
-    setDashboardSummary(null);
-    setChatHistory([]);
-  };
-
-  // --- ONBOARDING COMPLETION ---
   const handleCompleteOnboarding = async (onboardingData: any) => {
-    setLoading(true);
+    setOnboardingBusy(true);
     try {
       await api.post('/users/onboarding', onboardingData);
       confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-      await loadUserData();
-      setActiveTab('overview');
+      await reloadUser();
+      navigate('/today');
     } finally {
-      setLoading(false);
+      setOnboardingBusy(false);
     }
   };
 
-  // --- AI ASSISTANT CHAT ---
   const handleSendMessage = async (msg: string, role?: string) => {
     const text = msg.trim();
     if (!text || agentBusy) return;
-
     setAgentBusy(true);
     setAiCoreStatus('thinking');
     setChatHistory((prev) => [...prev, { sender: 'user', content: text }]);
-
     try {
       const res = await api.post('/agents/chat', {
         message: text,
         conversation_id: conversationId,
         active_role: role || activeRole,
       });
-
       setConversationId(res.data.conversation_id);
       setAiCoreStatus('completed');
       setChatHistory((prev) => [
@@ -309,319 +184,62 @@ export default function App() {
           sender: 'assistant',
           content: res.data.reply,
           intent: res.data.detected_intent,
-          latency: res.data.latency_ms,
+          latency_ms: res.data.latency_ms,
           steps: res.data.steps,
           approvals: res.data.pending_approvals,
-          plan: res.data.transaction_plan,
-          card: res.data.clarification_card,
-          agent_trace: res.data.agent_trace,
+          clarification_card: res.data.clarification_card,
+          transaction_plan: res.data.transaction_plan,
           spoken_reply: res.data.spoken_reply,
+          agent_trace: res.data.agent_trace,
         },
       ]);
-      await refreshAllData(activeRole);
+      await qc.invalidateQueries();
     } catch {
       setAiCoreStatus('error');
+      setChatHistory((prev) => [
+        ...prev,
+        { sender: 'assistant', content: 'Error communicating with LifeSync Orchestrator.' },
+      ]);
     } finally {
       setAgentBusy(false);
     }
   };
 
-  // --- DOMAIN MUTATIONS ---
-  const handleToggleTask = async (taskId: string, currentStatus: string) => {
-    const nextStatus = currentStatus === 'completed' ? 'todo' : 'completed';
-    await api.patch(`/tasks/${taskId}`, { status: nextStatus });
-    if (nextStatus === 'completed') {
-      confetti({ particleCount: 35, spread: 50, origin: { y: 0.7 } });
-    }
-    await refreshAllData(activeRole);
-  };
-
-  const handleCreateTask = async (taskPayload: any) => {
-    await api.post('/tasks', taskPayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleUpdateTask = async (id: string, updates: any) => {
-    await api.patch(`/tasks/${id}`, updates);
-    await refreshAllData(activeRole);
-  };
-
-  const handleDeleteTask = async (id: string) => {
-    await api.delete(`/tasks/${id}`);
-    await refreshAllData(activeRole);
-  };
-
-  const handleCreateGoal = async (goalPayload: any) => {
-    await api.post('/goals', goalPayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleToggleMilestone = async (_goalId: string, milestoneId: string, current: boolean) => {
-    await api.patch(`/milestones/${milestoneId}`, { is_completed: !current });
-    if (!current) {
-      confetti({ particleCount: 40, spread: 60, origin: { y: 0.6 } });
-    }
-    await refreshAllData(activeRole);
-  };
-
-  const handleCreateHabit = async (habitPayload: any) => {
-    await api.post('/habits', habitPayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleLogHabit = async (habitId: string) => {
-    await api.post(`/habits/${habitId}/log`, {});
-    confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
-    await refreshAllData(activeRole);
-  };
-
-  const handleCreateEvent = async (eventPayload: any) => {
-    await api.post('/calendar/events', eventPayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleDeleteEvent = async (id: string) => {
-    await api.delete(`/calendar/events/${id}`);
-    await refreshAllData(activeRole);
-  };
-
-  const handleGeneratePlan = async () => {
-    setActiveTab('assistant');
-    await handleSendMessage('Plan my day and schedule time blocks aligned with my deadlines.');
-  };
-
-  const handleCreateRule = async (rulePayload: any) => {
-    await api.post('/automations', rulePayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleToggleRule = async (id: string, active: boolean) => {
-    await api.patch(`/automations/${id}`, { is_active: active });
-    await refreshAllData(activeRole);
-  };
-
-  const handleDeleteRule = async (id: string) => {
-    await api.delete(`/automations/${id}`);
-    await refreshAllData(activeRole);
-  };
-
-  const handleTriggerRule = async (id: string) => {
-    const res = await api.post(`/automations/${id}/trigger`);
-    await refreshAllData(activeRole);
-    return res.data;
-  };
-
-  const handleAddMemory = async (memPayload: any) => {
-    await api.post('/memory', memPayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleSearchMemories = async (q: string): Promise<Memory[]> => {
-    const res = await api.get(`/memory/search?q=${encodeURIComponent(q)}`);
-    return res.data;
-  };
-
-  const handleIngestKnowledge = async (docPayload: any) => {
-    await api.post('/knowledge/ingest', docPayload);
-    await refreshAllData(activeRole);
-  };
-
-  const handleApproveAction = async (approvalId: string, decision: 'approved' | 'rejected') => {
+  const handleDecideApproval = async (approvalId: string, decision: 'approved' | 'rejected') => {
     await api.post(`/agents/approvals/${approvalId}/decide`, { decision });
-    confetti({ particleCount: 45, spread: 60, origin: { y: 0.5 } });
-    await refreshAllData(activeRole);
+    await qc.invalidateQueries();
   };
 
-  const handleMarkNotificationRead = async (id: string) => {
-    await api.patch(`/analytics/notifications/${id}/read`);
-    await refreshAllData(activeRole);
-  };
-
-  const handleUpdateProfile = async (profilePayload: any) => {
-    await api.patch('/users/profile', profilePayload);
-    await loadUserData();
-  };
-
-  const handleUpdatePreferences = async (prefPayload: any) => {
-    await api.patch('/users/preferences', prefPayload);
-    await loadUserData();
-  };
-
-  const availableRoleSlugs = user?.roles?.map((r) => r.role?.slug || r.role_id) || ['personal'];
-
-  // --- RENDER SCREEN: AUTHENTICATION ---
-  if (authBootstrapping) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-300 text-xs">
-        Restoring secure session...
-      </div>
-    );
-  }
-
-  if (!token) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-indigo-950/40 to-slate-950 select-none">
-        <div className="w-full max-w-md rounded-3xl bg-slate-900/90 border border-slate-800 p-8 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="p-3 rounded-2xl bg-gradient-to-tr from-indigo-600 to-violet-500 text-white shadow-lg shadow-indigo-500/30">
-              <Sparkles className="w-6 h-6 animate-pulse" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-white">LifeSync AI</h1>
-              <p className="text-xs text-indigo-400 font-mono">Adaptive Personal Intelligence OS</p>
-            </div>
-          </div>
-
-          <form onSubmit={handleAuth} className="space-y-4">
-            {authMode === 'register' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
-                <div className="relative">
-                  <input
-                    required
-                    value={authFullName}
-                    onChange={(e) => setAuthFullName(e.target.value)}
-                    placeholder="e.g. Anupama Bansal"
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
-                  />
-                </div>
-              </div>
-            )}
-
-            {(authMode === 'login' || authMode === 'register' || authMode === 'forgot') && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
-                <input
-                  type="email"
-                  required
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="you@domain.com"
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
-                />
-              </div>
-            )}
-
-            {authMode === 'reset' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Reset Token</label>
-                <input
-                  required
-                  value={resetToken}
-                  onChange={(e) => setResetToken(e.target.value)}
-                  placeholder="Paste reset token"
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none font-mono"
-                />
-              </div>
-            )}
-
-            {(authMode === 'login' || authMode === 'register' || authMode === 'reset') && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {authMode === 'reset' ? 'New Password' : 'Password'}
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:border-indigo-500 outline-none"
-                />
-              </div>
-            )}
-
-            {authNotice && (
-              <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 text-xs">
-                {authNotice}
-              </div>
-            )}
-
-            {authError && (
-              <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
-                {authError}
-              </div>
-            )}
-
-            <button
-              disabled={loading}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 font-semibold text-xs text-white shadow-lg shadow-indigo-600/30 transition cursor-pointer disabled:opacity-50"
-            >
-              {loading
-                ? 'Processing...'
-                : authMode === 'register'
-                ? 'Create LifeSync OS Account'
-                : authMode === 'forgot'
-                ? 'Send Password Reset'
-                : authMode === 'reset'
-                ? 'Update Password'
-                : 'Sign In to LifeSync'}
-            </button>
-          </form>
-
-          <div className="mt-4 flex flex-col gap-2 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode(authMode === 'register' ? 'login' : 'register');
-                setAuthError('');
-                setAuthNotice('');
-              }}
-              className="text-xs text-slate-400 hover:text-indigo-400 transition cursor-pointer"
-            >
-              {authMode === 'register' ? 'Already registered? Sign in' : "Don't have an account? Set up your OS"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode(authMode === 'forgot' ? 'login' : 'forgot');
-                setAuthError('');
-                setAuthNotice('');
-              }}
-              className="text-xs text-slate-500 hover:text-indigo-400 transition cursor-pointer"
-            >
-              {authMode === 'forgot' || authMode === 'reset' ? 'Back to Sign In' : 'Forgot password?'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // --- RENDER SCREEN: ONBOARDING WIZARD ---
   if (user && !user.is_onboarded) {
     return (
       <OnboardingWizard
         user={user}
         rolesCatalog={rolesCatalog}
         onComplete={handleCompleteOnboarding}
-        loading={loading}
+        loading={onboardingBusy}
       />
     );
   }
 
-  // --- RENDER SCREEN: MAIN LIFE MANAGEMENT OS SHELL ---
+  const availableRoleSlugs = user?.roles?.map((r) => r.role?.slug || r.role_id) || ['personal'];
+  const activeNavTab: NavTab =
+    (Object.entries(NAV_TAB_TO_PATH).find(([, path]) => location.pathname.startsWith(path))?.[0] as NavTab) ||
+    'dashboard';
+
   return (
-    <div
-      className={`min-h-screen flex ${
-        theme === 'dark' ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
-      }`}
-    >
-      {/* 1. Collapsible Sidebar */}
+    <div className="ls-shell min-h-screen flex bg-[var(--bg)] text-[var(--fg)] transition-colors duration-200">
       <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
         collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
         user={user}
         activeRole={activeRole}
         pendingApprovalsCount={approvals.length}
-        emailUnreadCount={dashboardSummary?.email_intelligence?.unread_count || 0}
+        emailUnreadCount={dashboardQ.data?.email_intelligence?.unread_count || 0}
         unreadNotificationsCount={notifications.filter((n) => !n.is_read).length}
       />
 
-      {/* 2. Main Workstation Shell */}
       <div className="flex-1 flex flex-col min-w-0">
         <Navbar
           user={user}
@@ -629,192 +247,380 @@ export default function App() {
           activeRole={activeRole}
           onSelectRole={setActiveRole}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onOpenAssistant={() => setActiveTab('assistant')}
-          onLogout={handleLogout}
+          onOpenQuickCapture={() => navigate('/inbox')}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenAssistant={() => navigate('/assistant')}
+          onLogout={logout}
           notifications={notifications}
-          onMarkNotificationRead={handleMarkNotificationRead}
+          onMarkNotificationRead={async (id) => {
+            await api.patch(`/analytics/notifications/${id}/read`);
+            qc.invalidateQueries({ queryKey: queryKeys.notifications.list });
+          }}
           theme={theme}
-          onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          onToggleTheme={toggleTheme}
         />
 
-        <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto overflow-y-auto">
-          {activeTab === 'overview' && (
-            <PersonalizedDashboard
-              summary={dashboardSummary}
-              activeRole={activeRole}
-              onSelectRole={setActiveRole}
-              availableRoles={availableRoleSlugs}
-              onToggleTask={handleToggleTask}
-              onLogHabit={handleLogHabit}
-              onApproveAction={handleApproveAction}
-              onNavigateTab={setActiveTab}
-              onReprioritize={() => {
-                setActiveTab('assistant');
-                handleSendMessage(
-                  'Analyze my deadlines, upcoming events, and active roles, and reprioritize my tasks for optimal focus today.'
-                );
-              }}
-              aiCoreStatus={aiCoreStatus}
-            />
-          )}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto overflow-x-hidden pb-24 md:pb-12">
+          <RouteErrorBoundary>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
+                <Route path="/" element={<Navigate to="/today" replace />} />
+                <Route path="/overview" element={<Navigate to="/today" replace />} />
+                <Route
+                  path="/today"
+                  element={
+                    <PersonalizedDashboard
+                      summary={dashboardQ.data || null}
+                      activeRole={activeRole}
+                      onSelectRole={setActiveRole}
+                      availableRoles={availableRoleSlugs}
+                      aiCoreStatus={aiCoreStatus}
+                      onNavigateTab={navigateTab}
+                      onToggleTask={(taskId, currentStatus) => {
+                        const nextStatus = currentStatus === 'completed' ? 'todo' : 'completed';
+                        taskMutations.updateTask.mutate({ id: taskId, payload: { status: nextStatus } });
+                      }}
+                      onLogHabit={async (id) => {
+                        await api.post(`/habits/${id}/log`, { completed: true });
+                        qc.invalidateQueries({ queryKey: ['habits'] });
+                        qc.invalidateQueries({ queryKey: ['dashboard'] });
+                      }}
+                      onApproveAction={handleDecideApproval}
+                      onReprioritize={() => {
+                        navigate('/assistant');
+                        handleSendMessage('Plan my day around my calendar and priority tasks');
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/inbox"
+                  element={
+                    <Card className="space-y-3">
+                      <h2 className="text-lg font-semibold text-[var(--fg)]">Universal Life Inbox</h2>
+                      <p className="text-xs text-[var(--fg-muted)]">
+                        Capture notes, ideas, commitments, and URLs here. Full AI triage and multi-domain conversion activates in Phase 5.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/tasks')}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-medium cursor-pointer"
+                      >
+                        Go to Tasks
+                      </button>
+                    </Card>
+                  }
+                />
+                <Route
+                  path="/planner"
+                  element={
+                    <CalendarView
+                      events={eventsQ.data || []}
+                      dailyPlans={plansQ.data || []}
+                      activeRole={activeRole}
+                      onCreateEvent={async (payload) => {
+                        await api.post('/calendar/events', payload);
+                        qc.invalidateQueries({ queryKey: ['calendar'] });
+                      }}
+                      onDeleteEvent={async (id) => {
+                        await api.delete(`/calendar/events/${id}`);
+                        qc.invalidateQueries({ queryKey: ['calendar'] });
+                      }}
+                      onGeneratePlan={() => {
+                        navigate('/assistant');
+                        handleSendMessage('Generate a conflict-aware daily plan for today');
+                      }}
+                    />
+                  }
+                />
+                <Route path="/calendar" element={<Navigate to="/planner" replace />} />
+                <Route
+                  path="/tasks/:taskId?"
+                  element={
+                    <TasksView
+                      tasks={tasksQ.data || []}
+                      activeRole={activeRole}
+                      onCreateTask={async (payload) => {
+                        await taskMutations.createTask.mutateAsync(payload);
+                      }}
+                      onUpdateTask={async (id, payload) => {
+                        await taskMutations.updateTask.mutateAsync({ id, payload });
+                      }}
+                      onDeleteTask={async (id) => {
+                        await taskMutations.deleteTask.mutateAsync(id);
+                      }}
+                      onAIBreakDown={(taskTitle) => {
+                        navigate('/assistant');
+                        handleSendMessage(`Break down task "${taskTitle}" into concrete subtasks`);
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/projects/:projectId?"
+                  element={
+                    <MyWorkspaceView
+                      user={user}
+                      rolesCatalog={rolesCatalog}
+                      activeRole={activeRole}
+                      onSelectRole={setActiveRole}
+                      onNavigateTab={navigateTab}
+                    />
+                  }
+                />
+                <Route path="/workspace" element={<Navigate to="/projects" replace />} />
+                <Route
+                  path="/goals/:goalId?"
+                  element={
+                    <GoalsView
+                      goals={goalsQ.data || []}
+                      activeRole={activeRole}
+                      onCreateGoal={async (payload) => {
+                        await api.post('/goals', payload);
+                        qc.invalidateQueries({ queryKey: ['goals'] });
+                      }}
+                      onToggleMilestone={async (_goalId, msId, isCompleted) => {
+                        await api.patch(`/milestones/${msId}`, { is_completed: !isCompleted });
+                        qc.invalidateQueries({ queryKey: ['goals'] });
+                      }}
+                      onAIDecomposeGoal={(title) => {
+                        navigate('/assistant');
+                        handleSendMessage(`Generate concrete steps for strategic goal "${title}"`);
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/habits"
+                  element={
+                    <HabitsView
+                      habits={habitsQ.data || []}
+                      activeRole={activeRole}
+                      onCreateHabit={async (payload) => {
+                        await api.post('/habits', payload);
+                        qc.invalidateQueries({ queryKey: ['habits'] });
+                      }}
+                      onLogHabit={async (id) => {
+                        await api.post(`/habits/${id}/log`, { completed: true });
+                        qc.invalidateQueries({ queryKey: ['habits'] });
+                        qc.invalidateQueries({ queryKey: ['dashboard'] });
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/focus"
+                  element={
+                    <Card className="space-y-3">
+                      <h2 className="text-lg font-semibold text-[var(--fg)]">Focus Mode</h2>
+                      <p className="text-xs text-[var(--fg-muted)]">
+                        Dedicated task-linked focus timer & session log rolls out in Phase 6. Select a task in Tasks to begin.
+                      </p>
+                    </Card>
+                  }
+                />
+                <Route
+                  path="/insights"
+                  element={<AnalyticsView overview={analyticsQ.data} activeRole={activeRole} />}
+                />
+                <Route path="/analytics" element={<Navigate to="/insights" replace />} />
+                <Route
+                  path="/assistant/:conversationId?"
+                  element={
+                    <AIAssistantWorkspace
+                      chatHistory={chatHistory}
+                      agentBusy={agentBusy}
+                      onSendMessage={handleSendMessage}
+                      pendingApprovals={approvals}
+                      onDecideApproval={handleDecideApproval}
+                      activeRole={activeRole}
+                      onSelectRole={setActiveRole}
+                      availableRoles={availableRoleSlugs}
+                    />
+                  }
+                />
+                <Route
+                  path="/knowledge/:collectionId?"
+                  element={
+                    <MemoryView
+                      memories={memoriesQ.data || []}
+                      knowledgeDocs={knowledgeQ.data || []}
+                      activeRole={activeRole}
+                      onAddMemory={async (payload) => {
+                        await api.post('/memory', payload);
+                        qc.invalidateQueries({ queryKey: queryKeys.memory.list });
+                      }}
+                      onIngestKnowledge={async (payload) => {
+                        await api.post('/knowledge/ingest', payload);
+                        qc.invalidateQueries({ queryKey: queryKeys.memory.knowledge });
+                      }}
+                      onSearchMemories={async (query) => {
+                        const res = await api.get(`/memory/search?q=${encodeURIComponent(query)}`);
+                        return res.data;
+                      }}
+                    />
+                  }
+                />
+                <Route path="/memory" element={<Navigate to="/knowledge" replace />} />
+                <Route
+                  path="/automations/:automationId?"
+                  element={
+                    <AutomationsView
+                      rules={automationsQ.data || []}
+                      templates={templatesQ.data || []}
+                      onCreateRule={async (payload) => {
+                        await api.post('/automations', payload);
+                        qc.invalidateQueries({ queryKey: queryKeys.automations.list });
+                      }}
+                      onToggleRule={async (id, isActive) => {
+                        await api.patch(`/automations/${id}`, { is_active: isActive });
+                        qc.invalidateQueries({ queryKey: queryKeys.automations.list });
+                      }}
+                      onTriggerRule={async (id) => {
+                        const res = await api.post(`/automations/${id}/trigger`);
+                        await qc.invalidateQueries({ queryKey: queryKeys.notifications.list });
+                        return res.data;
+                      }}
+                      onDeleteRule={async (id) => {
+                        await api.delete(`/automations/${id}`);
+                        qc.invalidateQueries({ queryKey: queryKeys.automations.list });
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/email"
+                  element={
+                    <EmailView
+                      onNavigateTab={navigateTab}
+                      onRefreshData={async () => {
+                        await qc.invalidateQueries();
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/notifications"
+                  element={
+                    <NotificationsView
+                      notifications={notifications}
+                      onMarkRead={async (id) => {
+                        await api.patch(`/analytics/notifications/${id}/read`);
+                        qc.invalidateQueries({ queryKey: queryKeys.notifications.list });
+                      }}
+                      onMarkAllRead={async () => {
+                        const unread = notifications.filter((n) => !n.is_read);
+                        await Promise.all(unread.map((n) => api.patch(`/analytics/notifications/${n.id}/read`)));
+                        qc.invalidateQueries({ queryKey: queryKeys.notifications.list });
+                      }}
+                      onNavigateTab={navigateTab}
+                    />
+                  }
+                />
 
-          {activeTab === 'workspace' && (
-            <MyWorkspaceView
-              user={user}
-              rolesCatalog={rolesCatalog}
-              activeRole={activeRole}
-              onSelectRole={setActiveRole}
-              onNavigateTab={setActiveTab}
-            />
-          )}
-
-          {activeTab === 'assistant' && (
-            <AIAssistantWorkspace
-              chatHistory={chatHistory}
-              agentBusy={agentBusy}
-              onSendMessage={handleSendMessage}
-              pendingApprovals={approvals}
-              onDecideApproval={handleApproveAction}
-              activeRole={activeRole}
-              onSelectRole={setActiveRole}
-              availableRoles={availableRoleSlugs}
-            />
-          )}
-
-          {activeTab === 'agents' && (
-            <AgentsCatalog
-              catalog={agentCatalog}
-              runs={agentRuns}
-              activeRole={activeRole}
-              onRunTestPrompt={(prompt) => {
-                setActiveTab('assistant');
-                handleSendMessage(prompt);
-              }}
-            />
-          )}
-
-          {activeTab === 'tasks' && (
-            <TasksView
-              tasks={tasks}
-              activeRole={activeRole}
-              onCreateTask={handleCreateTask}
-              onUpdateTask={handleUpdateTask}
-              onDeleteTask={handleDeleteTask}
-              onAIBreakDown={(taskTitle) => {
-                setActiveTab('assistant');
-                handleSendMessage(`Break down this project into atomic subtasks: "${taskTitle}"`);
-              }}
-            />
-          )}
-
-          {activeTab === 'calendar' && (
-            <CalendarView
-              events={events}
-              dailyPlans={dailyPlans}
-              activeRole={activeRole}
-              onCreateEvent={handleCreateEvent}
-              onDeleteEvent={handleDeleteEvent}
-              onGeneratePlan={handleGeneratePlan}
-            />
-          )}
-
-          {activeTab === 'goals' && (
-            <GoalsView
-              goals={goals}
-              activeRole={activeRole}
-              onCreateGoal={handleCreateGoal}
-              onToggleMilestone={handleToggleMilestone}
-              onAIDecomposeGoal={(goalTitle) => {
-                setActiveTab('assistant');
-                handleSendMessage(`Decompose this strategic goal into actionable milestones and tasks: "${goalTitle}"`);
-              }}
-            />
-          )}
-
-          {activeTab === 'habits' && (
-            <HabitsView
-              habits={habits}
-              activeRole={activeRole}
-              onCreateHabit={handleCreateHabit}
-              onLogHabit={handleLogHabit}
-            />
-          )}
-
-          {activeTab === 'automations' && (
-            <AutomationsView
-              rules={automations}
-              templates={automationTemplates}
-              onCreateRule={handleCreateRule}
-              onToggleRule={handleToggleRule}
-              onDeleteRule={handleDeleteRule}
-              onTriggerRule={handleTriggerRule}
-            />
-          )}
-
-          {activeTab === 'memory' && (
-            <MemoryView
-              memories={memories}
-              knowledgeDocs={knowledgeDocs}
-              activeRole={activeRole}
-              onAddMemory={handleAddMemory}
-              onSearchMemories={handleSearchMemories}
-              onIngestKnowledge={handleIngestKnowledge}
-            />
-          )}
-
-          {activeTab === 'analytics' && (
-            <AnalyticsView overview={overviewAnalytics} activeRole={activeRole} />
-          )}
-
-          {activeTab === 'email' && (
-            <EmailView onNavigateTab={(tab) => setActiveTab(tab as NavTab)} />
-          )}
-
-          {activeTab === 'notifications' && (
-            <NotificationsView
-              notifications={notifications}
-              onMarkRead={handleMarkNotificationRead}
-              onNavigateTab={(tab) => setActiveTab(tab as NavTab)}
-            />
-          )}
-
-          {activeTab === 'integrations' && <IntegrationsView />}
-
-          {activeTab === 'settings' && (
-            <SettingsView
-              user={user}
-              rolesCatalog={rolesCatalog}
-              onUpdateProfile={handleUpdateProfile}
-              onUpdatePreferences={handleUpdatePreferences}
-              theme={theme}
-              onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            />
-          )}
+                <Route path="/settings" element={<SettingsLayout />}>
+                  <Route index element={<Navigate to="/settings/profile" replace />} />
+                  {['profile', 'preferences', 'security', 'privacy'].map((sub) => (
+                    <Route
+                      key={sub}
+                      path={sub}
+                      element={
+                        <SettingsView
+                          user={user}
+                          rolesCatalog={rolesCatalog}
+                          onUpdateProfile={async (profilePayload) => {
+                            await api.patch('/users/profile', profilePayload);
+                            await reloadUser();
+                          }}
+                          onUpdatePreferences={async (prefPayload) => {
+                            await api.patch('/users/preferences', prefPayload);
+                            await reloadUser();
+                          }}
+                          theme={theme}
+                          onToggleTheme={toggleTheme}
+                        />
+                      }
+                    />
+                  ))}
+                  <Route path="integrations" element={<IntegrationsView />} />
+                  <Route
+                    path="ai"
+                    element={
+                      <AgentsCatalog
+                        catalog={catalogQ.data || []}
+                        runs={runsQ.data || []}
+                        activeRole={activeRole}
+                        onRunTestPrompt={(prompt) => {
+                          navigate('/assistant');
+                          handleSendMessage(prompt);
+                        }}
+                      />
+                    }
+                  />
+                </Route>
+                <Route path="/integrations" element={<Navigate to="/settings/integrations" replace />} />
+                <Route path="/agents" element={<Navigate to="/settings/ai" replace />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </Suspense>
+          </RouteErrorBoundary>
         </main>
       </div>
 
-      {/* Global Command Palette (Ctrl+K / Cmd+K) */}
       <CommandPalette
         isOpen={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
-        onSelectTab={setActiveTab}
+        onSelectTab={navigateTab}
         onSelectRole={setActiveRole}
+        onOpenQuickCapture={() => navigate('/inbox')}
         availableRoles={availableRoleSlugs}
       />
 
-      {/* Floating AI Companion (Persistent on all workspaces) */}
+      <MobileNavBar onOpenMenu={() => setMobileMenuOpen(true)} />
+
       <FloatingAIPet
         user={user}
         activeRole={activeRole}
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        onRefreshData={() => refreshAllData(activeRole)}
+        activeTab={activeNavTab}
+        onTabChange={navigateTab}
+        onRefreshData={async () => {
+          await qc.invalidateQueries();
+        }}
         approvals={approvals}
-        onDecideApproval={handleApproveAction}
+        onDecideApproval={handleDecideApproval}
         aiCoreStatus={aiCoreStatus}
         onStatusChange={setAiCoreStatus}
-        summary={dashboardSummary}
+        summary={dashboardQ.data}
       />
     </div>
+  );
+};
+
+export const AppContent: React.FC = () => {
+  const { isAuthenticated, isBootstrapping } = useAuth();
+  if (isBootstrapping) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-[var(--fg-muted)] text-xs">
+        Restoring secure session...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
+    return <AuthScreen />;
+  }
+  return <AuthenticatedShell />;
+};
+
+export default function App() {
+  return (
+    <QueryProvider>
+      <ThemeProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <AppContent />
+          </BrowserRouter>
+        </AuthProvider>
+      </ThemeProvider>
+    </QueryProvider>
   );
 }
