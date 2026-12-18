@@ -74,6 +74,20 @@ DEFAULT_MICROSOFT_SCOPES = [
     "Mail.Send",
     "Calendars.ReadWrite",
 ]
+MICROSOFT_EVENTS_URL = "https://graph.microsoft.com/v1.0/me/events"
+
+# GitHub Endpoints
+GITHUB_AUTH_URL = "https://github.com/login/oauth/authorize"
+GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_API_BASE = "https://api.github.com"
+DEFAULT_GITHUB_SCOPES = ["read:user", "user:email", "repo"]
+
+# Notion Endpoints
+NOTION_AUTH_URL = "https://api.notion.com/v1/oauth/authorize"
+NOTION_TOKEN_URL = "https://api.notion.com/v1/oauth/token"
+NOTION_API_BASE = "https://api.notion.com/v1"
+NOTION_VERSION = "2022-06-28"
+DEFAULT_NOTION_SCOPES = ["read_content"]
 
 
 class IntegrationsService:
@@ -1448,18 +1462,15 @@ class IntegrationsService:
         }
 
     @staticmethod
-    async def sync_google_calendar_to_db(
+    async def _upsert_external_calendar_events(
         db: AsyncSession,
         user_id: uuid.UUID,
+        events: List[Dict[str, Any]],
+        source_name: str,
     ) -> Dict[str, Any]:
-        """Deduplicated Google Calendar synchronization into local CalendarEvent records."""
+        """Deduplicated external calendar upsert shared by Google Calendar and Microsoft Outlook."""
         from app.models.calendar import CalendarEvent
 
-        cal_res = await IntegrationsService.list_google_calendar_events(db, user_id)
-        if not (cal_res.get("success") or cal_res.get("connected")):
-            return {"success": False, "error": cal_res.get("error", "Google Calendar not connected."), "synced": 0}
-
-        events = cal_res.get("events", [])
         inserted = 0
         updated = 0
         for ev in events:
@@ -1490,7 +1501,7 @@ class IntegrationsService:
                 if e_dt <= s_dt:
                     e_dt = s_dt + timedelta(hours=1)
             except (ValueError, TypeError) as exc:
-                logger.warning("Skipping unparseable calendar event %s: %s", ext_id, exc)
+                logger.warning("Skipping unparseable %s event %s: %s", source_name, ext_id, exc)
                 continue
 
             existing = (
@@ -1502,7 +1513,7 @@ class IntegrationsService:
                 )
             ).scalar_one_or_none()
 
-            summary = str(ev.get("title") or ev.get("summary") or "External Event")[:255]
+            summary = str(ev.get("title") or ev.get("summary") or ev.get("subject") or "External Event")[:255]
             if existing:
                 if existing.title != summary or existing.start_time != s_dt or existing.end_time != e_dt:
                     existing.title = summary
@@ -1519,13 +1530,487 @@ class IntegrationsService:
                         end_time=e_dt,
                         is_locked=True,
                         external_event_id=str(ext_id),
-                        source="google_calendar",
+                        source=source_name,
                     )
                 )
                 inserted += 1
 
         await db.commit()
         return {"success": True, "inserted": inserted, "updated": updated, "synced": inserted + updated}
+
+    @staticmethod
+    async def sync_google_calendar_to_db(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """Deduplicated Google Calendar synchronization into local CalendarEvent records."""
+        cal_res = await IntegrationsService.list_google_calendar_events(db, user_id)
+        if not (cal_res.get("success") or cal_res.get("connected")):
+            return {"success": False, "error": cal_res.get("error", "Google Calendar not connected."), "synced": 0}
+
+        return await IntegrationsService._upsert_external_calendar_events(
+            db, user_id, cal_res.get("events", []), source_name="google_calendar"
+        )
+
+    @staticmethod
+    async def sync_microsoft_calendar_to_db(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """Synchronize Microsoft Outlook / Graph calendar events into local CalendarEvent records."""
+        token = await IntegrationsService.get_valid_microsoft_token(db, user_id)
+        if not token:
+            return {"success": False, "error": "Microsoft Outlook is not connected or token expired.", "synced": 0}
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(
+                    MICROSOFT_EVENTS_URL,
+                    headers={"Authorization": f"Bearer {token}"},
+                    params={"$top": 50, "$select": "id,subject,start,end"},
+                )
+                if resp.status_code != 200:
+                    return {"success": False, "error": f"Microsoft Graph returned HTTP {resp.status_code}: {resp.text[:200]}", "synced": 0}
+                raw_items = resp.json().get("value", [])
+                return await IntegrationsService._upsert_external_calendar_events(
+                    db, user_id, raw_items, source_name="microsoft_calendar"
+                )
+        except Exception as exc:
+            logger.exception("Microsoft calendar sync failed: %s", exc)
+            return {"success": False, "error": f"Microsoft calendar sync failed: {exc}", "synced": 0}
+
+    # ==========================================
+    # GITHUB INTEGRATION (OAuth2 + PAT + Issues Sync)
+    # ==========================================
+    @staticmethod
+    def get_github_auth_url(state: str) -> str:
+        from urllib.parse import quote
+        client_id = getattr(settings, "GITHUB_CLIENT_ID", "")
+        redirect_uri = quote(getattr(settings, "GITHUB_REDIRECT_URI", "http://localhost:5173/integrations/callback"), safe="")
+        scope_str = quote(" ".join(DEFAULT_GITHUB_SCOPES), safe="")
+        return f"{GITHUB_AUTH_URL}?client_id={client_id}&redirect_uri={redirect_uri}&scope={scope_str}&state={state}"
+
+    @staticmethod
+    async def connect_github_with_token(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        token: str,
+    ) -> Dict[str, Any]:
+        """Validate a GitHub PAT or OAuth access token live against /user and persist it encrypted."""
+        clean_token = (token or "").strip()
+        if len(clean_token) < 10:
+            return {"success": False, "error": "Invalid GitHub token format."}
+
+        headers = {
+            "Authorization": f"Bearer {clean_token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "LifeSync-AI/5.0",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                user_resp = await client.get(f"{GITHUB_API_BASE}/user", headers=headers)
+                if user_resp.status_code != 200:
+                    return {"success": False, "error": f"GitHub rejected credentials (HTTP {user_resp.status_code})."}
+                profile = user_resp.json()
+                handle = profile.get("email") or profile.get("login") or "github-user"
+                raw_scopes = user_resp.headers.get("X-OAuth-Scopes", "")
+                scopes = [s.strip() for s in raw_scopes.split(",") if s.strip()] or DEFAULT_GITHUB_SCOPES
+
+                integration = await IntegrationsService.get_or_create_integration(db, user_id, "github")
+                integration.status = "connected"
+                integration.account_email = str(handle)
+                integration.access_token = encrypt_secret(clean_token)
+                integration.scopes = scopes
+                integration.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {
+                    "success": True,
+                    "service": "github",
+                    "login": profile.get("login"),
+                    "email": integration.account_email,
+                    "scopes": scopes,
+                }
+        except Exception as exc:
+            logger.exception("GitHub token verification error: %s", exc)
+            return {"success": False, "error": f"Could not reach GitHub API: {exc}"}
+
+    @staticmethod
+    async def exchange_github_code(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        code: str,
+    ) -> Dict[str, Any]:
+        client_id = getattr(settings, "GITHUB_CLIENT_ID", "")
+        client_secret = getattr(settings, "GITHUB_CLIENT_SECRET", "")
+        if not client_id or not client_secret:
+            return {"success": False, "error": "GitHub OAuth client credentials are not configured."}
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    GITHUB_TOKEN_URL,
+                    headers={"Accept": "application/json"},
+                    json={
+                        "client_id": client_id,
+                        "client_secret": client_secret,
+                        "code": code,
+                        "redirect_uri": getattr(settings, "GITHUB_REDIRECT_URI", "http://localhost:5173/integrations/callback"),
+                    },
+                )
+                if resp.status_code != 200:
+                    return {"success": False, "error": f"GitHub OAuth exchange failed ({resp.status_code})."}
+                data = resp.json()
+                access_token = data.get("access_token")
+                if not access_token:
+                    return {"success": False, "error": data.get("error_description") or "No access token returned by GitHub."}
+                return await IntegrationsService.connect_github_with_token(db, user_id, access_token)
+        except Exception as exc:
+            return {"success": False, "error": f"GitHub OAuth exchange error: {exc}"}
+
+    @staticmethod
+    async def sync_github_issues_to_db(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """Synchronize assigned open GitHub issues/PRs into LifeSync Task rows without duplicates."""
+        rec = (
+            await db.execute(
+                select(UserIntegration).where(
+                    UserIntegration.user_id == user_id,
+                    UserIntegration.service == "github",
+                    UserIntegration.status == "connected",
+                )
+            )
+        ).scalar_one_or_none()
+        token = decrypt_secret(rec.access_token) if rec and rec.access_token else None
+        if not token:
+            return {"success": False, "error": "GitHub integration is not connected.", "synced": 0}
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(
+                    f"{GITHUB_API_BASE}/issues",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": "LifeSync-AI/5.0",
+                    },
+                    params={"filter": "assigned", "state": "open", "per_page": 25},
+                )
+                if resp.status_code in (401, 403):
+                    rec.status = "error"
+                    await db.commit()
+                    return {"success": False, "error": "GitHub token expired or unauthorized. Please reconnect.", "synced": 0}
+                if resp.status_code != 200:
+                    return {"success": False, "error": f"GitHub API returned HTTP {resp.status_code}", "synced": 0}
+
+                issues = resp.json() if isinstance(resp.json(), list) else []
+                existing_tasks = (
+                    await db.execute(select(Task).where(Task.user_id == user_id, Task.created_by_agent == "GitHubSync"))
+                ).scalars().all()
+                by_tag: Dict[str, Task] = {}
+                for t in existing_tasks:
+                    for tg in (t.tags or []):
+                        if isinstance(tg, str) and tg.startswith("gh:"):
+                            by_tag[tg] = t
+
+                inserted = 0
+                updated = 0
+                for issue in issues:
+                    repo_full = ((issue.get("repository") or {}).get("full_name") or "repo")
+                    num = issue.get("number")
+                    tag = f"gh:{repo_full}#{num}"
+                    title = f"[{repo_full.split('/')[-1]} #{num}] {str(issue.get('title') or 'Issue')}"[:255]
+                    labels = [str((lb or {}).get("name", "")).lower() for lb in issue.get("labels", [])]
+                    priority = "high" if any(k in labels for k in ("urgent", "critical", "p0", "bug")) else "medium"
+                    desc = f"{issue.get('html_url', '')}\n\n{str(issue.get('body') or '')[:1000]}".strip()
+
+                    if tag in by_tag:
+                        task = by_tag[tag]
+                        if task.title != title or task.priority != priority:
+                            task.title = title
+                            task.priority = priority
+                            updated += 1
+                    else:
+                        db.add(
+                            Task(
+                                user_id=user_id,
+                                title=title,
+                                description=desc,
+                                role_context="professional",
+                                category="GitHub",
+                                tags=["github", tag],
+                                priority=priority,
+                                status="todo",
+                                created_by_agent="GitHubSync",
+                            )
+                        )
+                        inserted += 1
+
+                rec.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {"success": True, "inserted": inserted, "updated": updated, "synced": inserted + updated}
+        except Exception as exc:
+            logger.exception("GitHub issue sync error: %s", exc)
+            return {"success": False, "error": f"GitHub sync failed: {exc}", "synced": 0}
+
+    # ==========================================
+    # NOTION INTEGRATION (OAuth2 + Internal Token + RAG Sync)
+    # ==========================================
+    @staticmethod
+    def get_notion_auth_url(state: str) -> str:
+        from urllib.parse import quote
+        client_id = getattr(settings, "NOTION_CLIENT_ID", "")
+        redirect_uri = quote(getattr(settings, "NOTION_REDIRECT_URI", "http://localhost:5173/integrations/callback"), safe="")
+        return f"{NOTION_AUTH_URL}?client_id={client_id}&response_type=code&owner=user&redirect_uri={redirect_uri}&state={state}"
+
+    @staticmethod
+    async def connect_notion_with_token(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        token: str,
+    ) -> Dict[str, Any]:
+        """Validate a Notion Internal Integration Token or OAuth token live against /v1/users/me."""
+        clean_token = (token or "").strip()
+        if len(clean_token) < 10:
+            return {"success": False, "error": "Invalid Notion integration token format."}
+
+        headers = {
+            "Authorization": f"Bearer {clean_token}",
+            "Notion-Version": NOTION_VERSION,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                me_resp = await client.get(f"{NOTION_API_BASE}/users/me", headers=headers)
+                if me_resp.status_code != 200:
+                    return {"success": False, "error": f"Notion rejected token (HTTP {me_resp.status_code})."}
+                me_data = me_resp.json()
+                bot_owner = ((me_data.get("bot") or {}).get("owner") or {}).get("user") or {}
+                identity = (
+                    (bot_owner.get("person") or {}).get("email")
+                    or ((me_data.get("bot") or {}).get("workspace_name"))
+                    or me_data.get("name")
+                    or "Notion Workspace"
+                )
+                integration = await IntegrationsService.get_or_create_integration(db, user_id, "notion")
+                integration.status = "connected"
+                integration.account_email = str(identity)
+                integration.access_token = encrypt_secret(clean_token)
+                integration.scopes = DEFAULT_NOTION_SCOPES
+                integration.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {
+                    "success": True,
+                    "service": "notion",
+                    "workspace": (me_data.get("bot") or {}).get("workspace_name") or me_data.get("name"),
+                    "email": integration.account_email,
+                }
+        except Exception as exc:
+            logger.exception("Notion verification error: %s", exc)
+            return {"success": False, "error": f"Could not reach Notion API: {exc}"}
+
+    @staticmethod
+    async def exchange_notion_code(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        code: str,
+    ) -> Dict[str, Any]:
+        client_id = getattr(settings, "NOTION_CLIENT_ID", "")
+        client_secret = getattr(settings, "NOTION_CLIENT_SECRET", "")
+        if not client_id or not client_secret:
+            return {"success": False, "error": "Notion OAuth client credentials are not configured."}
+
+        basic_auth = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    NOTION_TOKEN_URL,
+                    headers={
+                        "Authorization": f"Basic {basic_auth}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "redirect_uri": getattr(settings, "NOTION_REDIRECT_URI", "http://localhost:5173/integrations/callback"),
+                    },
+                )
+                if resp.status_code != 200:
+                    return {"success": False, "error": f"Notion OAuth exchange failed ({resp.status_code})."}
+                data = resp.json()
+                access_token = data.get("access_token")
+                if not access_token:
+                    return {"success": False, "error": data.get("error") or "No access token returned by Notion."}
+                return await IntegrationsService.connect_notion_with_token(db, user_id, access_token)
+        except Exception as exc:
+            return {"success": False, "error": f"Notion OAuth exchange error: {exc}"}
+
+    @staticmethod
+    def _extract_notion_title(page: Dict[str, Any]) -> str:
+        props = page.get("properties") or {}
+        for prop_val in props.values():
+            if isinstance(prop_val, dict) and prop_val.get("type") == "title":
+                parts = [str(rt.get("plain_text", "")) for rt in prop_val.get("title", [])]
+                joined = "".join(parts).strip()
+                if joined:
+                    return joined[:200]
+        return f"Notion Page {str(page.get('id', ''))[:8]}"
+
+    @staticmethod
+    def _extract_notion_block_text(blocks: List[Dict[str, Any]]) -> str:
+        lines: List[str] = []
+        for blk in blocks:
+            b_type = blk.get("type")
+            if not b_type or not isinstance(blk.get(b_type), dict):
+                continue
+            rich_texts = blk[b_type].get("rich_text") or []
+            txt = "".join(str(rt.get("plain_text", "")) for rt in rich_texts).strip()
+            if txt:
+                lines.append(txt)
+        return "\n".join(lines)
+
+    @staticmethod
+    async def sync_notion_pages_to_db(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """Search accessible Notion pages, read block text, and ingest chunks into KnowledgeDocument RAG."""
+        from app.ai.memory.rag_service import ingest_document
+
+        rec = (
+            await db.execute(
+                select(UserIntegration).where(
+                    UserIntegration.user_id == user_id,
+                    UserIntegration.service == "notion",
+                    UserIntegration.status == "connected",
+                )
+            )
+        ).scalar_one_or_none()
+        token = decrypt_secret(rec.access_token) if rec and rec.access_token else None
+        if not token:
+            return {"success": False, "error": "Notion integration is not connected.", "synced": 0}
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Notion-Version": NOTION_VERSION,
+            "Content-Type": "application/json",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=18.0) as client:
+                search_resp = await client.post(
+                    f"{NOTION_API_BASE}/search",
+                    headers=headers,
+                    json={"filter": {"value": "page", "property": "object"}, "page_size": 20},
+                )
+                if search_resp.status_code in (401, 403):
+                    rec.status = "error"
+                    await db.commit()
+                    return {"success": False, "error": "Notion token expired or unauthorized. Please reconnect.", "synced": 0}
+                if search_resp.status_code != 200:
+                    return {"success": False, "error": f"Notion API returned HTTP {search_resp.status_code}", "synced": 0}
+
+                pages = search_resp.json().get("results", [])
+                pages_ingested = 0
+                chunks_total = 0
+                for page in pages:
+                    page_id = str(page.get("id") or "")
+                    if not page_id:
+                        continue
+                    title = IntegrationsService._extract_notion_title(page)
+                    blk_resp = await client.get(
+                        f"{NOTION_API_BASE}/blocks/{page_id}/children",
+                        headers=headers,
+                        params={"page_size": 50},
+                    )
+                    block_text = ""
+                    if blk_resp.status_code == 200:
+                        block_text = IntegrationsService._extract_notion_block_text(blk_resp.json().get("results", []))
+                    content = block_text or f"Notion Page: {title} ({page.get('url', '')})"
+                    docs = await ingest_document(
+                        db=db,
+                        user_id=user_id,
+                        title=title,
+                        content=content,
+                        role_context="personal",
+                        metadata={
+                            "source": "notion",
+                            "notion_page_id": page_id,
+                            "url": page.get("url"),
+                        },
+                    )
+                    pages_ingested += 1
+                    chunks_total += len(docs)
+
+                rec.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {
+                    "success": True,
+                    "pages_synced": pages_ingested,
+                    "chunks_ingested": chunks_total,
+                    "synced": pages_ingested,
+                }
+        except Exception as exc:
+            logger.exception("Notion sync failed: %s", exc)
+            return {"success": False, "error": f"Notion sync failed: {exc}", "synced": 0}
+
+    @staticmethod
+    async def verify_connection(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        service: str,
+    ) -> Dict[str, Any]:
+        """Live connection health check against the real upstream API or local endpoint."""
+        rec = (
+            await db.execute(
+                select(UserIntegration).where(
+                    UserIntegration.user_id == user_id,
+                    UserIntegration.service == service,
+                )
+            )
+        ).scalar_one_or_none()
+        if not rec or rec.status != "connected" or not rec.access_token:
+            return {"success": False, "connected": False, "error": f"{service} is not connected."}
+
+        token = decrypt_secret(rec.access_token)
+        if not token:
+            return {"success": False, "connected": False, "error": f"{service} credentials could not be decrypted."}
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                if service == "google":
+                    valid_tok = await IntegrationsService.get_valid_google_token(db, user_id)
+                    if not valid_tok:
+                        return {"success": False, "connected": False, "error": "Google OAuth token expired or invalid."}
+                    resp = await client.get(GOOGLE_USERINFO_URL, headers={"Authorization": f"Bearer {valid_tok}"})
+                    ok = resp.status_code == 200
+                elif service == "microsoft":
+                    valid_tok = await IntegrationsService.get_valid_microsoft_token(db, user_id)
+                    if not valid_tok:
+                        return {"success": False, "connected": False, "error": "Microsoft OAuth token expired or invalid."}
+                    resp = await client.get(f"{MICROSOFT_GRAPH_BASE}/me", headers={"Authorization": f"Bearer {valid_tok}"})
+                    ok = resp.status_code == 200
+                elif service == "github":
+                    resp = await client.get(
+                        f"{GITHUB_API_BASE}/user",
+                        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "LifeSync-AI/5.0"},
+                    )
+                    ok = resp.status_code == 200
+                elif service == "notion":
+                    resp = await client.get(
+                        f"{NOTION_API_BASE}/users/me",
+                        headers={"Authorization": f"Bearer {token}", "Notion-Version": NOTION_VERSION},
+                    )
+                    ok = resp.status_code == 200
+                else:
+                    return {"success": False, "connected": False, "error": f"Verification unsupported for '{service}'."}
+
+                if not ok:
+                    rec.status = "error"
+                    await db.commit()
+                    return {"success": False, "connected": False, "error": f"{service} verification returned HTTP {resp.status_code}."}
+                return {"success": True, "connected": True, "service": service, "account_email": rec.account_email}
+        except Exception as exc:
+            return {"success": False, "connected": False, "error": f"Verification request failed: {exc}"}
 
     @staticmethod
     async def extract_gmail_commitments_to_inbox(

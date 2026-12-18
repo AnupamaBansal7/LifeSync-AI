@@ -32,11 +32,17 @@ class IntegrationStatusOut(BaseModel):
     last_synced_at: Optional[str] = None
     details: str
     auth_url: Optional[str] = None
+    oauth_configured: bool = False
+    supports_token_connect: bool = False
 
 
 class OAuthCallbackRequest(BaseModel):
     code: str
     state: Optional[str] = None
+
+
+class TokenConnectRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=512)
 
 
 class MockConnectRequest(BaseModel):
@@ -77,15 +83,15 @@ KNOWN_INTEGRATIONS = [
         "service": "github",
         "name": "GitHub Repositories",
         "category": "Developer Tools",
-        "description": "Sync pull request deadlines, issue milestones, and sprint backlog tasks.",
-        "details": "Imports developer milestones into active tasks.",
+        "description": "Sync assigned issues, bugs, and milestones directly into your active Task backlog.",
+        "details": "Connect via GitHub OAuth or a verified Personal Access Token (repo + read:user).",
     },
     {
         "service": "notion",
         "name": "Notion Workspace",
         "category": "Knowledge Base",
-        "description": "Vectorize Notion documents into pgvector RAG memory.",
-        "details": "RAG chunking and semantic query pipeline.",
+        "description": "Sync shared Notion workspace pages directly into your PostgreSQL RAG Knowledge Base.",
+        "details": "Connect via Notion OAuth or an Internal Integration Secret.",
     },
 ]
 
@@ -131,14 +137,30 @@ async def list_integrations(
             current_status = rec.status if rec else "disconnected"
 
         auth_link = None
-        if srv == "google" and current_status != "connected" and settings.GOOGLE_CLIENT_ID:
-            verifier, challenge = generate_pkce_pair()
-            signed = sign_oauth_state({"uid": str(current_user.id), "srv": "google", "cv": verifier})
-            auth_link = IntegrationsService.get_google_auth_url(state=signed, code_challenge=challenge)
-        elif srv == "microsoft" and current_status != "connected" and settings.MICROSOFT_CLIENT_ID:
-            verifier, challenge = generate_pkce_pair()
-            signed = sign_oauth_state({"uid": str(current_user.id), "srv": "microsoft", "cv": verifier})
-            auth_link = IntegrationsService.get_microsoft_auth_url(state=signed, code_challenge=challenge)
+        oauth_configured = False
+        supports_token_connect = srv in {"github", "notion"}
+        if srv == "google" and settings.GOOGLE_CLIENT_ID:
+            oauth_configured = bool(settings.GOOGLE_CLIENT_SECRET)
+            if current_status != "connected":
+                verifier, challenge = generate_pkce_pair()
+                signed = sign_oauth_state({"uid": str(current_user.id), "srv": "google", "cv": verifier})
+                auth_link = IntegrationsService.get_google_auth_url(state=signed, code_challenge=challenge)
+        elif srv == "microsoft" and settings.MICROSOFT_CLIENT_ID:
+            oauth_configured = bool(settings.MICROSOFT_CLIENT_SECRET)
+            if current_status != "connected":
+                verifier, challenge = generate_pkce_pair()
+                signed = sign_oauth_state({"uid": str(current_user.id), "srv": "microsoft", "cv": verifier})
+                auth_link = IntegrationsService.get_microsoft_auth_url(state=signed, code_challenge=challenge)
+        elif srv == "github" and getattr(settings, "GITHUB_CLIENT_ID", ""):
+            oauth_configured = bool(getattr(settings, "GITHUB_CLIENT_SECRET", ""))
+            if current_status != "connected":
+                signed = sign_oauth_state({"uid": str(current_user.id), "srv": "github"})
+                auth_link = IntegrationsService.get_github_auth_url(state=signed)
+        elif srv == "notion" and getattr(settings, "NOTION_CLIENT_ID", ""):
+            oauth_configured = bool(getattr(settings, "NOTION_CLIENT_SECRET", ""))
+            if current_status != "connected":
+                signed = sign_oauth_state({"uid": str(current_user.id), "srv": "notion"})
+                auth_link = IntegrationsService.get_notion_auth_url(state=signed)
 
         output.append(
             IntegrationStatusOut(
@@ -153,6 +175,8 @@ async def list_integrations(
                 last_synced_at=rec.last_synced_at.isoformat() if rec and rec.last_synced_at else None,
                 details=ki["details"],
                 auth_url=auth_link,
+                oauth_configured=oauth_configured,
+                supports_token_connect=supports_token_connect,
             )
         )
     return output
@@ -258,6 +282,116 @@ async def handle_microsoft_oauth_callback(
     return result
 
 
+@router.post("/github/auth-url")
+async def get_github_auth_url(
+    current_user: User = Depends(get_current_user),
+):
+    if not getattr(settings, "GITHUB_CLIENT_ID", "") or not is_safe_redirect_url(getattr(settings, "GITHUB_REDIRECT_URI", "")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GitHub OAuth is not configured on this server. You can connect using a Personal Access Token instead.",
+        )
+    signed = sign_oauth_state({"uid": str(current_user.id), "srv": "github"})
+    return {"auth_url": IntegrationsService.get_github_auth_url(state=signed)}
+
+
+@router.post("/github/callback")
+async def handle_github_oauth_callback(
+    payload: OAuthCallbackRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    state_data = verify_oauth_state(payload.state or "")
+    if not state_data or state_data.get("uid") != str(current_user.id) or state_data.get("srv") != "github":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OAuth state parameter.")
+    result = await IntegrationsService.exchange_github_code(db=db, user_id=current_user.id, code=payload.code)
+    if not result.get("success"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.get("error", "GitHub OAuth failed"))
+    await record_audit_event(db, action="integration.connected", resource_type="user_integration", user_id=current_user.id, resource_id="github")
+    await db.commit()
+    return result
+
+
+@router.post("/github/connect-token")
+async def connect_github_with_token(
+    payload: TokenConnectRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await IntegrationsService.connect_github_with_token(db=db, user_id=current_user.id, token=payload.token)
+    if not result.get("success"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.get("error", "Invalid GitHub token"))
+    await record_audit_event(db, action="integration.connected", resource_type="user_integration", user_id=current_user.id, resource_id="github")
+    await db.commit()
+    return result
+
+
+@router.post("/notion/auth-url")
+async def get_notion_auth_url(
+    current_user: User = Depends(get_current_user),
+):
+    if not getattr(settings, "NOTION_CLIENT_ID", "") or not is_safe_redirect_url(getattr(settings, "NOTION_REDIRECT_URI", "")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Notion OAuth is not configured on this server. You can connect using an Internal Integration Secret instead.",
+        )
+    signed = sign_oauth_state({"uid": str(current_user.id), "srv": "notion"})
+    return {"auth_url": IntegrationsService.get_notion_auth_url(state=signed)}
+
+
+@router.post("/notion/callback")
+async def handle_notion_oauth_callback(
+    payload: OAuthCallbackRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    state_data = verify_oauth_state(payload.state or "")
+    if not state_data or state_data.get("uid") != str(current_user.id) or state_data.get("srv") != "notion":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OAuth state parameter.")
+    result = await IntegrationsService.exchange_notion_code(db=db, user_id=current_user.id, code=payload.code)
+    if not result.get("success"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.get("error", "Notion OAuth failed"))
+    await record_audit_event(db, action="integration.connected", resource_type="user_integration", user_id=current_user.id, resource_id="notion")
+    await db.commit()
+    return result
+
+
+@router.post("/notion/connect-token")
+async def connect_notion_with_token(
+    payload: TokenConnectRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await IntegrationsService.connect_notion_with_token(db=db, user_id=current_user.id, token=payload.token)
+    if not result.get("success"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.get("error", "Invalid Notion token"))
+    await record_audit_event(db, action="integration.connected", resource_type="user_integration", user_id=current_user.id, resource_id="notion")
+    await db.commit()
+    return result
+
+
+@router.post("/{service}/verify")
+async def verify_integration(
+    service: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if service == "ollama":
+        reachable = await _check_ollama_reachable()
+        if not reachable:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Ollama is unreachable at {settings.LOCAL_LLM_BASE_URL}.")
+        return {"success": True, "connected": True, "service": "ollama", "endpoint": settings.LOCAL_LLM_BASE_URL}
+    if service == "openai_compatible":
+        has_key = bool(settings.OPENAI_API_KEY and len(settings.OPENAI_API_KEY.strip()) > 10 and "your-key" not in settings.OPENAI_API_KEY)
+        if not has_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="OPENAI_API_KEY is not configured in .env.")
+        return {"success": True, "connected": True, "service": "openai_compatible", "endpoint": settings.OPENAI_BASE_URL}
+    res = await IntegrationsService.verify_connection(db, current_user.id, service)
+    if not res.get("connected"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error", f"{service} verification failed"))
+    return res
+
+
 @router.post("/mock-connect")
 async def mock_connect(
     payload: MockConnectRequest,
@@ -317,6 +451,8 @@ async def sync_integration(
             detail=f"{service.capitalize()} integration is not connected.",
         )
 
+    sync_detail = f"Synced {service} successfully."
+    sync_summary: Dict[str, Any] = {}
     if service == "google":
         task_sync = await IntegrationsService.sync_google_tasks_with_db(db, current_user.id)
         cal_sync = await IntegrationsService.sync_google_calendar_to_db(db, current_user.id)
@@ -325,10 +461,36 @@ async def sync_integration(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=cal_sync.get("error") or task_sync.get("error") or "Sync failed.",
             )
+        sync_summary = {"tasks": task_sync, "calendar": cal_sync}
+        sync_detail = f"Synced {cal_sync.get('synced', 0)} Google Calendar event(s) and {task_sync.get('synced_count', 0)} task(s)."
+    elif service == "microsoft":
+        cal_sync = await IntegrationsService.sync_microsoft_calendar_to_db(db, current_user.id)
+        if not cal_sync.get("success"):
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=cal_sync.get("error") or "Microsoft Calendar sync failed.")
+        sync_summary = {"calendar": cal_sync}
+        sync_detail = f"Synced {cal_sync.get('synced', 0)} Outlook Calendar event(s)."
+    elif service == "github":
+        gh_sync = await IntegrationsService.sync_github_issues_to_db(db, current_user.id)
+        if not gh_sync.get("success"):
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=gh_sync.get("error") or "GitHub sync failed.")
+        sync_summary = gh_sync
+        sync_detail = f"Synced {gh_sync.get('inserted', 0)} new and {gh_sync.get('updated', 0)} updated GitHub issue(s) into Tasks."
+    elif service == "notion":
+        notion_sync = await IntegrationsService.sync_notion_pages_to_db(db, current_user.id)
+        if not notion_sync.get("success"):
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=notion_sync.get("error") or "Notion sync failed.")
+        sync_summary = notion_sync
+        sync_detail = f"Synced {notion_sync.get('pages_synced', 0)} Notion page(s) ({notion_sync.get('chunks_ingested', 0)} knowledge chunks)."
 
     rec.last_synced_at = datetime.now(timezone.utc)
     await db.commit()
-    return {"success": True, "service": service, "last_synced_at": rec.last_synced_at.isoformat()}
+    return {
+        "success": True,
+        "service": service,
+        "detail": sync_detail,
+        "summary": sync_summary,
+        "last_synced_at": rec.last_synced_at.isoformat(),
+    }
 
 
 @router.post("/google/extract-commitments")

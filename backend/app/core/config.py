@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     MICROSOFT_CLIENT_SECRET: str = ""
     MICROSOFT_REDIRECT_URI: str = "http://localhost:5173/integrations/callback"
 
+    # External Integrations (GitHub)
+    GITHUB_CLIENT_ID: str = ""
+    GITHUB_CLIENT_SECRET: str = ""
+    GITHUB_REDIRECT_URI: str = "http://localhost:5173/integrations/callback"
+
+    # External Integrations (Notion)
+    NOTION_CLIENT_ID: str = ""
+    NOTION_CLIENT_SECRET: str = ""
+    NOTION_REDIRECT_URI: str = "http://localhost:5173/integrations/callback"
+
     @property
     def is_production(self) -> bool:
         return self.APP_ENV.lower() in {"production", "prod"}

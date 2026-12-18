@@ -30,6 +30,8 @@ interface IntegrationRecord {
   last_synced_at?: string;
   details: string;
   auth_url?: string;
+  oauth_configured?: boolean;
+  supports_token_connect?: boolean;
 }
 
 export const IntegrationsView: React.FC = () => {
@@ -41,9 +43,10 @@ export const IntegrationsView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Connect Dialog State
+  // Connect / Setup Dialog State
   const [connectModalService, setConnectModalService] = useState<IntegrationRecord | null>(null);
-  const [connectEmail, setConnectEmail] = useState('user@example.com');
+  const [accessTokenInput, setAccessTokenInput] = useState('');
+  const [oauthSetupModal, setOauthSetupModal] = useState<IntegrationRecord | null>(null);
 
   const fetchIntegrations = async () => {
     try {
@@ -84,11 +87,29 @@ export const IntegrationsView: React.FC = () => {
     }
   };
 
+  const handleVerify = async (service: string) => {
+    try {
+      setSyncingService(service);
+      await api.post(`/integrations/${service}/verify`);
+      await fetchIntegrations();
+      showNotice(`Verified ${service} live connection.`, 'success');
+    } catch (err: any) {
+      showNotice(err.response?.data?.detail || `Verification failed for ${service}`, 'error');
+    } finally {
+      setSyncingService(null);
+    }
+  };
+
   const handleConnect = async (service: string) => {
     const item = integrations.find((i) => i.service === service);
     if (!item) return;
 
-    if (service === 'google' || service === 'microsoft') {
+    if (service === 'ollama' || service === 'openai_compatible') {
+      await handleVerify(service);
+      return;
+    }
+
+    if (service === 'google' || service === 'microsoft' || item.oauth_configured) {
       try {
         setConnectingService(service);
         const res = await api.post(`/integrations/${service}/auth-url`);
@@ -99,34 +120,48 @@ export const IntegrationsView: React.FC = () => {
         }
         showNotice(`No authorization URL returned for ${item.name}.`, 'error');
       } catch (err: any) {
-        const detail = err?.response?.data?.detail;
-        const envHint =
-          service === 'google'
-            ? 'Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env and restart the backend.'
-            : 'Configure MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET in .env and restart the backend.';
-        showNotice(detail ? `${detail} ${envHint}` : envHint, 'error');
+        if (item.supports_token_connect) {
+          setAccessTokenInput('');
+          setConnectModalService(item);
+        } else {
+          setOauthSetupModal(item);
+          if (err?.response?.data?.detail) {
+            showNotice(err.response.data.detail, 'error');
+          }
+        }
       } finally {
         setConnectingService(null);
       }
-    } else {
+      return;
+    }
+
+    if (item.supports_token_connect) {
+      setAccessTokenInput('');
       setConnectModalService(item);
+    } else {
+      setOauthSetupModal(item);
     }
   };
 
-  const handleExecuteConnect = async () => {
+  const handleExecuteTokenConnect = async () => {
     if (!connectModalService) return;
+    const trimmed = accessTokenInput.trim();
+    if (trimmed.length < 10) {
+      showNotice('Please enter a valid API token or secret.', 'error');
+      return;
+    }
     try {
       setConnectingService(connectModalService.service);
-      await api.post('/integrations/mock-connect', {
-        service: connectModalService.service,
-        account_email: connectEmail.trim() || 'active.user@lifesync.ai',
+      await api.post(`/integrations/${connectModalService.service}/connect-token`, {
+        token: trimmed,
       });
       confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
-      showNotice(`Successfully connected ${connectModalService.name}!`, 'success');
+      showNotice(`Verified & connected ${connectModalService.name}!`, 'success');
       setConnectModalService(null);
+      setAccessTokenInput('');
       await fetchIntegrations();
     } catch (err: any) {
-      showNotice(err.response?.data?.detail || 'Failed to connect service', 'error');
+      showNotice(err.response?.data?.detail || `Failed to verify ${connectModalService.name} token.`, 'error');
     } finally {
       setConnectingService(null);
     }
@@ -324,31 +359,50 @@ export const IntegrationsView: React.FC = () => {
                 {/* Card Actions */}
                 <div className="pt-3 border-t border-slate-800/60 flex items-center justify-between gap-2">
                   {isConnected ? (
-                    <>
+                    item.service === 'ollama' || item.service === 'openai_compatible' ? (
                       <button
-                        onClick={() => handleSync(item.service)}
+                        onClick={() => handleVerify(item.service)}
                         disabled={isSyncing}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-xs font-semibold text-slate-200 transition disabled:opacity-50"
+                        className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-xs font-semibold text-slate-200 transition disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                        {isSyncing ? 'Syncing...' : 'Sync Now'}
+                        {isSyncing ? 'Testing...' : 'Verify Endpoint'}
                       </button>
-                      <button
-                        onClick={() => handleDisconnect(item.service)}
-                        className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold transition"
-                        title="Disconnect Integration"
-                      >
-                        Disconnect
-                      </button>
-                    </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => handleSync(item.service)}
+                          disabled={isSyncing}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-xs font-semibold text-slate-200 transition disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                          {isSyncing ? 'Syncing...' : 'Sync Now'}
+                        </button>
+                        <button
+                          onClick={() => handleVerify(item.service)}
+                          disabled={isSyncing}
+                          className="px-2.5 py-2 rounded-xl bg-slate-800/70 hover:bg-slate-700/80 text-slate-300 text-xs font-semibold transition disabled:opacity-50"
+                          title="Verify Live Connection"
+                        >
+                          Test
+                        </button>
+                        <button
+                          onClick={() => handleDisconnect(item.service)}
+                          className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold transition"
+                          title="Disconnect Integration"
+                        >
+                          Disconnect
+                        </button>
+                      </>
+                    )
                   ) : (
                     <button
                       onClick={() => handleConnect(item.service)}
-                      disabled={isConnecting}
+                      disabled={isConnecting || isSyncing}
                       className="w-full flex items-center justify-center gap-2 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-md shadow-indigo-600/30 transition disabled:opacity-50"
                     >
                       <Power className="w-3.5 h-3.5" />
-                      {isConnecting ? 'Connecting...' : 'Connect Service'}
+                      {isConnecting || isSyncing ? 'Connecting...' : 'Connect Service'}
                     </button>
                   )}
                 </div>
@@ -358,7 +412,7 @@ export const IntegrationsView: React.FC = () => {
         </div>
       )}
 
-      {/* One-Click Connect Modal */}
+      {/* Real API Token / Integration Secret Modal (GitHub / Notion) */}
       {connectModalService && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 p-6 shadow-2xl space-y-4">
@@ -386,21 +440,32 @@ export const IntegrationsView: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                Connected Account Email / Identifier
+                {connectModalService.service === 'github'
+                  ? 'GitHub Personal Access Token'
+                  : 'Notion Internal Integration Secret'}
               </label>
               <input
-                type="email"
-                value={connectEmail}
-                onChange={(e) => setConnectEmail(e.target.value)}
-                placeholder="e.g. user@gmail.com"
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
+                type="password"
+                value={accessTokenInput}
+                onChange={(e) => setAccessTokenInput(e.target.value)}
+                placeholder={
+                  connectModalService.service === 'github'
+                    ? 'ghp_... or github_pat_...'
+                    : 'ntn_... or secret_...'
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
               />
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {connectModalService.service === 'github'
+                  ? 'Create a token in GitHub Settings → Developer settings → Personal access tokens (scopes: read:user, repo).'
+                  : 'Create an internal integration at notion.so/my-integrations, copy the secret, and share target pages with that integration.'}
+              </p>
             </div>
 
             <div className="p-3 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 text-[11px] text-indigo-300 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 flex-shrink-0 text-indigo-400 mt-0.5" />
               <span>
-                Tokens and secrets are encrypted with AES-256 in your database. All high-risk outbound operations will prompt for your explicit approval.
+                Your token is verified live against the official API before storing and encrypted at rest using Fernet/AES in PostgreSQL.
               </span>
             </div>
 
@@ -412,12 +477,61 @@ export const IntegrationsView: React.FC = () => {
                 Cancel
               </button>
               <button
-                onClick={handleExecuteConnect}
+                onClick={handleExecuteTokenConnect}
                 disabled={connectingService !== null}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-md shadow-indigo-600/30 transition disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                Confirm & Connect
+                {connectingService ? 'Verifying...' : 'Verify & Connect'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* OAuth Setup Instructions Modal (Google / Microsoft when OAuth keys are not yet in .env) */}
+      {oauthSetupModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-3xl bg-slate-900 border border-slate-800 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-white">OAuth Credentials Required — {oauthSetupModal.name}</h3>
+                  <span className="text-[10px] text-amber-400 font-mono">real oauth2 + pkce</span>
+                </div>
+              </div>
+              <button
+                onClick={() => setOauthSetupModal(null)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                ×
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              To connect your real {oauthSetupModal.name} account, add your OAuth application client credentials to the server <code className="text-indigo-300">.env</code> file and restart the FastAPI backend:
+            </p>
+
+            <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-indigo-300 overflow-x-auto">
+              {oauthSetupModal.service === 'google'
+                ? `FRONTEND_URL="${window.location.origin}"\nGOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"\nGOOGLE_CLIENT_SECRET="your-client-secret"\nGOOGLE_REDIRECT_URI="${window.location.origin}/integrations/callback"`
+                : `FRONTEND_URL="${window.location.origin}"\nMICROSOFT_CLIENT_ID="your-azure-client-id"\nMICROSOFT_CLIENT_SECRET="your-azure-client-secret"\nMICROSOFT_REDIRECT_URI="${window.location.origin}/integrations/callback"`}
+            </pre>
+
+            <div className="p-3 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 text-[11px] text-indigo-300 leading-relaxed">
+              Register this exact Authorized Redirect URI in your {oauthSetupModal.service === 'google' ? 'Google Cloud Console' : 'Microsoft Entra ID App Registration'}:
+              <div className="mt-1 font-mono text-white break-all">{`${window.location.origin}/integrations/callback`}</div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                onClick={() => setOauthSetupModal(null)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
+              >
+                Got It
               </button>
             </div>
           </div>
