@@ -1,9 +1,18 @@
+import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
+from email import policy as email_policy
+from email.header import decode_header
 from email.message import EmailMessage
+from email.parser import BytesParser
+import imaplib
+import ipaddress
 import json
 import logging
-from typing import Any, Dict, List, Optional
+import smtplib
+import socket
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 import uuid
 import httpx
 from sqlalchemy import select
@@ -26,6 +35,236 @@ def _is_allowed_dev_mock(token: Optional[str], prefix: str = "mock-") -> bool:
         and not settings.is_production
         and settings.ALLOW_DEV_MOCKS
     )
+
+
+def _parse_app_password_cred(raw_token: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not raw_token or not raw_token.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(raw_token)
+        if isinstance(parsed, dict) and parsed.get("mode") == "app_password" and parsed.get("email") and parsed.get("app_password"):
+            return parsed
+    except Exception:
+        return None
+    return None
+
+
+def _is_safe_https_feed_url(raw_url: str) -> bool:
+    try:
+        parsed = urlparse(raw_url.strip())
+        if parsed.scheme != "https" or not parsed.hostname:
+            return False
+        host = parsed.hostname.lower()
+        if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False
+        except ValueError:
+            # Resolve DNS to guard against private/loopback SSRF
+            try:
+                resolved = socket.gethostbyname(host)
+                ip_res = ipaddress.ip_address(resolved)
+                if ip_res.is_private or ip_res.is_loopback or ip_res.is_link_local:
+                    return False
+            except Exception:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _decode_mime_header(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    parts = []
+    for chunk, charset in decode_header(value):
+        if isinstance(chunk, bytes):
+            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+        else:
+            parts.append(str(chunk))
+    return "".join(parts).strip()
+
+
+def _verify_gmail_imap_sync(email_addr: str, app_password: str) -> Tuple[bool, Optional[str]]:
+    try:
+        conn = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=12)
+        conn.login(email_addr, app_password)
+        conn.logout()
+        return True, None
+    except imaplib.IMAP4.error as exc:
+        return False, f"Gmail rejected email or App Password: {exc}"
+    except Exception as exc:
+        return False, f"Could not connect to Gmail IMAP: {exc}"
+
+
+def _send_gmail_smtp_sync(email_addr: str, app_password: str, recipient: str, subject: str, body: str) -> Dict[str, Any]:
+    try:
+        msg = EmailMessage()
+        msg.set_content(body)
+        msg["From"] = email_addr
+        msg["To"] = recipient
+        msg["Subject"] = subject
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+            smtp.login(email_addr, app_password)
+            smtp.send_message(msg)
+        return {
+            "success": True,
+            "message_id": f"smtp-{uuid.uuid4().hex[:10]}",
+            "recipient": recipient,
+            "subject": subject,
+            "status": "sent",
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Gmail SMTP send failed: {exc}"}
+
+
+def _fetch_gmail_imap_sync(
+    email_addr: str,
+    app_password: str,
+    folder: str = "inbox",
+    query: str = "",
+    limit: int = 15,
+) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+    mailbox_map = {
+        "inbox": "INBOX",
+        "unread": "INBOX",
+        "important": "INBOX",
+        "sent": '"[Gmail]/Sent Mail"',
+        "drafts": '"[Gmail]/Drafts"',
+    }
+    f_low = (folder or "inbox").lower()
+    mailbox = mailbox_map.get(f_low, "INBOX")
+    try:
+        conn = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=15)
+        conn.login(email_addr, app_password)
+        status_sel, _ = conn.select(mailbox, readonly=True)
+        if status_sel != "OK":
+            conn.select("INBOX", readonly=True)
+
+        search_criteria = "UNSEEN" if f_low == "unread" else ("FLAGGED" if f_low == "important" else "ALL")
+        typ, data = conn.search(None, search_criteria)
+        if typ != "OK" or not data or not data[0]:
+            conn.logout()
+            return [], None
+
+        ids = data[0].split()
+        recent_ids = list(reversed(ids))[: min(max(limit * 2, 15), 40)]
+        messages: List[Dict[str, Any]] = []
+        q_low = (query or "").strip().lower()
+
+        for raw_id in recent_ids:
+            t_f, msg_data = conn.fetch(raw_id, "(FLAGS BODY.PEEK[])")
+            if t_f != "OK" or not msg_data:
+                continue
+            raw_bytes = None
+            flags_str = ""
+            for item in msg_data:
+                if isinstance(item, tuple):
+                    flags_str = str(item[0])
+                    raw_bytes = item[1]
+            if not raw_bytes:
+                continue
+            parsed = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
+            subj = _decode_mime_header(parsed.get("Subject")) or "(No Subject)"
+            sender = _decode_mime_header(parsed.get("From")) or "unknown"
+            to_addr = _decode_mime_header(parsed.get("To")) or email_addr
+            date_str = str(parsed.get("Date") or datetime.now(timezone.utc).isoformat())
+
+            body_text = ""
+            if parsed.is_multipart():
+                for part in parsed.walk():
+                    if part.get_content_type() == "text/plain" and not part.get_content_disposition():
+                        try:
+                            body_text = part.get_content()
+                            break
+                        except Exception:
+                            pass
+            else:
+                try:
+                    body_text = parsed.get_content()
+                except Exception:
+                    body_text = ""
+            body_text = str(body_text or "").strip()
+
+            if q_low and q_low not in subj.lower() and q_low not in sender.lower() and q_low not in body_text.lower():
+                continue
+
+            is_read = "\\Seen" in flags_str
+            is_starred = "\\Flagged" in flags_str
+            messages.append({
+                "id": f"imap-{raw_id.decode('ascii', errors='ignore')}",
+                "thread_id": f"imap-{raw_id.decode('ascii', errors='ignore')}",
+                "sender": sender,
+                "sender_name": sender.split("<")[0].strip().strip('"'),
+                "recipient": to_addr,
+                "subject": subj,
+                "snippet": body_text[:220],
+                "body": body_text[:4000],
+                "date": date_str,
+                "is_read": is_read,
+                "is_starred": is_starred,
+                "folder": f_low,
+                "labels": (["UNREAD"] if not is_read else []) + (["IMPORTANT"] if is_starred else []),
+                "has_attachments": False,
+                "attachments": [],
+                "source_provider": "google",
+            })
+            if len(messages) >= limit:
+                break
+
+        conn.logout()
+        return messages, None
+    except Exception as exc:
+        return None, f"Gmail IMAP sync error: {exc}"
+
+
+def _parse_ics_events(ics_text: str) -> List[Dict[str, Any]]:
+    """Minimal RFC5545 VEVENT parser for Google/Apple/Outlook private .ics calendar URLs."""
+    # Unfold RFC5545 wrapped lines
+    unfolded = ics_text.replace("\r\n ", "").replace("\r\n\t", "").replace("\n ", "").replace("\n\t", "")
+    events: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, str]] = None
+    for raw_line in unfolded.splitlines():
+        line = raw_line.strip()
+        if line == "BEGIN:VEVENT":
+            current = {}
+        elif line == "END:VEVENT" and current is not None:
+            uid = current.get("UID") or f"ics-{uuid.uuid4().hex[:8]}"
+            summary = current.get("SUMMARY") or "Calendar Event"
+            dt_start = current.get("DTSTART")
+            dt_end = current.get("DTEND") or dt_start
+            if dt_start:
+                events.append({
+                    "id": uid,
+                    "title": summary,
+                    "start": _parse_ics_dt(dt_start),
+                    "end": _parse_ics_dt(dt_end) if dt_end else _parse_ics_dt(dt_start),
+                })
+            current = None
+        elif current is not None and ":" in line:
+            key_part, val_part = line.split(":", 1)
+            key = key_part.split(";", 1)[0].upper()
+            current[key] = val_part.replace("\\n", "\n").replace("\\,", ",")
+    return [e for e in events if e.get("start")]
+
+
+def _parse_ics_dt(raw: str) -> Optional[str]:
+    clean = raw.strip()
+    try:
+        if len(clean) == 8 and clean.isdigit():
+            dt = datetime.strptime(clean, "%Y%m%d").replace(tzinfo=timezone.utc)
+            return dt.isoformat()
+        if clean.endswith("Z"):
+            dt = datetime.strptime(clean, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            return dt.isoformat()
+        if "T" in clean and len(clean) >= 15:
+            dt = datetime.strptime(clean[:15], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+            return dt.isoformat()
+        return datetime.fromisoformat(clean.replace("Z", "+00:00")).isoformat()
+    except Exception:
+        return None
 
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -283,6 +522,53 @@ class IntegrationsService:
 
         return decrypted_access
 
+    @staticmethod
+    async def connect_google_app_password(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        email_addr: str,
+        app_password: str,
+        calendar_ics_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Verify live Gmail App Password against imap.gmail.com and optional HTTPS .ics Calendar URL."""
+        clean_email = (email_addr or "").strip()
+        clean_pwd = (app_password or "").replace(" ", "").strip()
+        if "@" not in clean_email or len(clean_pwd) < 8:
+            return {"success": False, "error": "Enter a valid Gmail address and 16-character Google App Password."}
+
+        clean_ics = (calendar_ics_url or "").strip() or None
+        if clean_ics and not _is_safe_https_feed_url(clean_ics):
+            return {"success": False, "error": "Calendar iCal URL must be a public HTTPS feed URL."}
+
+        ok, err_msg = await asyncio.to_thread(_verify_gmail_imap_sync, clean_email, clean_pwd)
+        if not ok:
+            return {"success": False, "error": err_msg or "Gmail IMAP verification failed."}
+
+        payload = {
+            "mode": "app_password",
+            "email": clean_email,
+            "app_password": clean_pwd,
+            **({"calendar_ics_url": clean_ics} if clean_ics else {}),
+        }
+        scopes = ["gmail.imap", "gmail.smtp"] + (["calendar.ics"] if clean_ics else [])
+
+        integration = await IntegrationsService.get_or_create_integration(db, user_id, "google")
+        integration.status = "connected"
+        integration.account_email = clean_email
+        integration.access_token = encrypt_secret(json.dumps(payload))
+        integration.refresh_token = None
+        integration.token_expires_at = None
+        integration.scopes = scopes
+        integration.last_synced_at = datetime.now(timezone.utc)
+        await db.commit()
+        return {
+            "success": True,
+            "service": "google",
+            "mode": "app_password",
+            "email": clean_email,
+            "scopes": scopes,
+        }
+
     # =========================================================================
     # GMAIL CAPABILITIES
     # =========================================================================
@@ -301,6 +587,17 @@ class IntegrationsService:
                 "success": False,
                 "error": "Gmail is not connected. Connect Google Workspace in Integrations first.",
             }
+
+        app_cred = _parse_app_password_cred(token)
+        if app_cred:
+            return await asyncio.to_thread(
+                _send_gmail_smtp_sync,
+                app_cred["email"],
+                app_cred["app_password"],
+                recipient,
+                subject,
+                body,
+            )
 
         if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
             return {"success": False, "error": "Mock integration tokens are disabled."}
@@ -398,6 +695,26 @@ class IntegrationsService:
         token = await IntegrationsService.get_valid_google_token(db, user_id)
         if not token:
             return {"success": False, "error": "Gmail is not connected. Please connect Google Workspace in Integrations."}
+
+        app_cred = _parse_app_password_cred(token)
+        if app_cred:
+            msgs, err = await asyncio.to_thread(
+                _fetch_gmail_imap_sync,
+                app_cred["email"],
+                app_cred["app_password"],
+                "inbox",
+                query,
+                max_results,
+            )
+            if err:
+                return {"success": False, "error": err}
+            return {
+                "success": True,
+                "status": "success",
+                "count": len(msgs or []),
+                "emails": msgs or [],
+                "messages": msgs or [],
+            }
 
         if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
             return {"success": False, "error": "Mock integration tokens are disabled."}
@@ -597,6 +914,21 @@ class IntegrationsService:
         if not token:
             return {"success": False, "error": "Google Calendar is not connected."}
 
+        app_cred = _parse_app_password_cred(token)
+        if app_cred:
+            ics_url = app_cred.get("calendar_ics_url")
+            if not ics_url:
+                return {"success": False, "error": "No Google Calendar iCal feed URL configured for this App Password connection."}
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.get(ics_url)
+                    if resp.status_code != 200:
+                        return {"success": False, "error": f"iCal feed returned HTTP {resp.status_code}"}
+                    events = _parse_ics_events(resp.text)
+                    return {"success": True, "count": len(events), "events": events}
+            except Exception as exc:
+                return {"success": False, "error": f"Failed fetching iCal calendar feed: {exc}"}
+
         now = datetime.now(timezone.utc)
         if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
             return {"success": False, "error": "Mock integration tokens are disabled."}
@@ -665,6 +997,13 @@ class IntegrationsService:
         token = await IntegrationsService.get_valid_google_token(db, user_id)
         if not token:
             return {"success": False, "error": "Google Calendar is not connected."}
+
+        app_cred = _parse_app_password_cred(token)
+        if app_cred:
+            return {
+                "success": False,
+                "error": "Creating outbound Google Calendar events requires Google OAuth2 (App Password mode supports read-only iCal sync).",
+            }
 
         event_body = {
             "summary": title,
@@ -902,6 +1241,9 @@ class IntegrationsService:
         token = await IntegrationsService.get_valid_google_token(db, user_id)
         if not token:
             return {"success": False, "error": "Google Tasks is not connected."}
+
+        if _parse_app_password_cred(token):
+            return {"success": True, "synced_count": 0, "status": "app_password_mode"}
 
         if token.startswith("mock-token") and not _is_allowed_dev_mock(token, "mock-token"):
             return {"success": False, "error": "Mock integration tokens are disabled."}
@@ -1150,7 +1492,21 @@ class IntegrationsService:
 
         if provider == "google":
             token = await IntegrationsService.get_valid_google_token(db, user_id)
-            if not token or token.startswith("mock-token"):
+            app_cred = _parse_app_password_cred(token)
+            if app_cred:
+                imap_msgs, imap_err = await asyncio.to_thread(
+                    _fetch_gmail_imap_sync,
+                    app_cred["email"],
+                    app_cred["app_password"],
+                    folder,
+                    query,
+                    min(page_size, 25),
+                )
+                if imap_err:
+                    fetch_error = imap_err
+                else:
+                    messages = imap_msgs or []
+            elif not token or token.startswith("mock-token"):
                 if not settings.is_production and settings.ALLOW_DEV_MOCKS and token and token.startswith("mock-token"):
                     # Only when explicit ALLOW_DEV_MOCKS=true in dev
                     messages = []
@@ -1981,6 +2337,14 @@ class IntegrationsService:
                     valid_tok = await IntegrationsService.get_valid_google_token(db, user_id)
                     if not valid_tok:
                         return {"success": False, "connected": False, "error": "Google OAuth token expired or invalid."}
+                    app_cred = _parse_app_password_cred(valid_tok)
+                    if app_cred:
+                        ok, err_msg = await asyncio.to_thread(_verify_gmail_imap_sync, app_cred["email"], app_cred["app_password"])
+                        if not ok:
+                            rec.status = "error"
+                            await db.commit()
+                            return {"success": False, "connected": False, "error": err_msg or "Gmail IMAP login failed."}
+                        return {"success": True, "connected": True, "service": "google", "account_email": rec.account_email, "mode": "app_password"}
                     resp = await client.get(GOOGLE_USERINFO_URL, headers={"Authorization": f"Bearer {valid_tok}"})
                     ok = resp.status_code == 200
                 elif service == "microsoft":

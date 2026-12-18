@@ -45,6 +45,48 @@ class TokenConnectRequest(BaseModel):
     token: str = Field(..., min_length=10, max_length=512)
 
 
+class GoogleAppPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=4, max_length=255)
+    app_password: str = Field(..., min_length=8, max_length=128)
+    calendar_ics_url: Optional[str] = Field(default=None, max_length=1000)
+
+
+class OAuthConfigureRequest(BaseModel):
+    client_id: str = Field(..., min_length=6, max_length=512)
+    client_secret: str = Field(..., min_length=4, max_length=512)
+    redirect_uri: Optional[str] = Field(default=None, max_length=512)
+
+
+class AIProviderConfigureRequest(BaseModel):
+    provider: str = Field(..., pattern="^(ollama_local|openai_compatible)$")
+    api_key: Optional[str] = Field(default=None, max_length=512)
+    base_url: Optional[str] = Field(default=None, max_length=512)
+    chat_model: Optional[str] = Field(default=None, max_length=128)
+
+
+def _persist_env_updates(updates: Dict[str, str]) -> None:
+    """Safely update non-production .env keys in place so config survives restarts."""
+    from pathlib import Path
+
+    env_path = Path(".env")
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    remaining = dict(updates)
+    new_lines = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            k = line.split("=", 1)[0].strip()
+            if k in remaining:
+                val = remaining.pop(k).replace('"', "")
+                new_lines.append(f'{k}="{val}"')
+                continue
+        new_lines.append(line)
+    for k, v in remaining.items():
+        val = v.replace('"', "")
+        new_lines.append(f'{k}="{val}"')
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
 class MockConnectRequest(BaseModel):
     service: str
     account_email: Optional[str] = "connected-user@gmail.com"
@@ -180,6 +222,133 @@ async def list_integrations(
             )
         )
     return output
+
+
+@router.post("/google/connect-app-password")
+async def connect_google_with_app_password(
+    payload: GoogleAppPasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Connect real Gmail (IMAP + SMTP) and optional Google Calendar (.ics URL) using a Google App Password."""
+    result = await IntegrationsService.connect_google_app_password(
+        db=db,
+        user_id=current_user.id,
+        email_addr=payload.email,
+        app_password=payload.app_password,
+        calendar_ics_url=payload.calendar_ics_url,
+    )
+    if not result.get("success"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.get("error", "Gmail connection failed"))
+    await record_audit_event(db, action="integration.connected", resource_type="user_integration", user_id=current_user.id, resource_id="google")
+    await db.commit()
+    return result
+
+
+@router.post("/{service}/configure-oauth")
+async def configure_oauth_credentials(
+    service: str,
+    payload: OAuthConfigureRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Save OAuth Client ID/Secret in non-production dev environments and immediately return consent auth_url."""
+    if settings.is_production:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Runtime OAuth credential updates via UI are disabled in production.",
+        )
+    srv = service.lower()
+    if srv not in {"google", "microsoft"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported OAuth provider.")
+
+    clean_id = payload.client_id.strip()
+    clean_secret = payload.client_secret.strip()
+    redirect_uri = (payload.redirect_uri or getattr(settings, f"{srv.upper()}_REDIRECT_URI")).strip()
+    if not is_safe_redirect_url(redirect_uri):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsafe redirect URI.")
+
+    if srv == "google":
+        settings.GOOGLE_CLIENT_ID = clean_id
+        settings.GOOGLE_CLIENT_SECRET = clean_secret
+        settings.GOOGLE_REDIRECT_URI = redirect_uri
+        _persist_env_updates({
+            "GOOGLE_CLIENT_ID": clean_id,
+            "GOOGLE_CLIENT_SECRET": clean_secret,
+            "GOOGLE_REDIRECT_URI": redirect_uri,
+        })
+        verifier, challenge = generate_pkce_pair()
+        signed = sign_oauth_state({"uid": str(current_user.id), "srv": "google", "cv": verifier})
+        url = IntegrationsService.get_google_auth_url(state=signed, code_challenge=challenge)
+        return {"success": True, "service": "google", "auth_url": url}
+
+    settings.MICROSOFT_CLIENT_ID = clean_id
+    settings.MICROSOFT_CLIENT_SECRET = clean_secret
+    settings.MICROSOFT_REDIRECT_URI = redirect_uri
+    _persist_env_updates({
+        "MICROSOFT_CLIENT_ID": clean_id,
+        "MICROSOFT_CLIENT_SECRET": clean_secret,
+        "MICROSOFT_REDIRECT_URI": redirect_uri,
+    })
+    verifier, challenge = generate_pkce_pair()
+    signed = sign_oauth_state({"uid": str(current_user.id), "srv": "microsoft", "cv": verifier})
+    url = IntegrationsService.get_microsoft_auth_url(state=signed, code_challenge=challenge)
+    return {"success": True, "service": "microsoft", "auth_url": url}
+
+
+@router.post("/ai-provider/configure")
+async def configure_ai_provider(
+    payload: AIProviderConfigureRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Switch or configure Cloud AI (Groq/Gemini/OpenRouter/OpenAI) or Local Ollama without manual restart."""
+    if settings.is_production:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Runtime AI provider configuration via UI is disabled in production.",
+        )
+    from app.ai.providers import ProviderRegistry
+
+    updates: Dict[str, str] = {"DEFAULT_AI_PROVIDER": payload.provider}
+    settings.DEFAULT_AI_PROVIDER = payload.provider
+
+    if payload.provider == "ollama_local":
+        if payload.base_url:
+            settings.LOCAL_LLM_BASE_URL = payload.base_url.strip()
+            updates["LOCAL_LLM_BASE_URL"] = settings.LOCAL_LLM_BASE_URL
+        if payload.chat_model:
+            settings.LOCAL_CHAT_MODEL = payload.chat_model.strip()
+            updates["LOCAL_CHAT_MODEL"] = settings.LOCAL_CHAT_MODEL
+        _persist_env_updates(updates)
+        ProviderRegistry.reset_cache()
+        provider = ProviderRegistry.get_provider("ollama_local")
+        reply = await provider.chat_complete(
+            messages=[{"role": "user", "content": "Reply with 'OK' only."}],
+            max_tokens=16,
+        )
+        if not reply:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Ollama did not respond at {settings.LOCAL_LLM_BASE_URL}.")
+        return {"success": True, "provider": "ollama_local", "model": await provider.resolve_chat_model()}
+
+    if not payload.api_key or len(payload.api_key.strip()) < 10:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid API key is required for cloud AI provider.")
+    settings.OPENAI_API_KEY = payload.api_key.strip()
+    updates["OPENAI_API_KEY"] = settings.OPENAI_API_KEY
+    if payload.base_url:
+        settings.OPENAI_BASE_URL = payload.base_url.strip()
+        updates["OPENAI_BASE_URL"] = settings.OPENAI_BASE_URL
+    if payload.chat_model:
+        settings.DEFAULT_CHAT_MODEL = payload.chat_model.strip()
+        updates["DEFAULT_CHAT_MODEL"] = settings.DEFAULT_CHAT_MODEL
+    _persist_env_updates(updates)
+    ProviderRegistry.reset_cache()
+    provider = ProviderRegistry.get_provider("openai_compatible")
+    test_reply = await provider.chat_complete(
+        messages=[{"role": "user", "content": "Reply with 'OK' only."}],
+        max_tokens=16,
+    )
+    if not test_reply:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="API endpoint or key did not return a valid chat response.")
+    return {"success": True, "provider": "openai_compatible", "model": settings.DEFAULT_CHAT_MODEL}
 
 
 @router.post("/google/auth-url")

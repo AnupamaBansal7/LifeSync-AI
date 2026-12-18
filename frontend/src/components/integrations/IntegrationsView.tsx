@@ -47,6 +47,17 @@ export const IntegrationsView: React.FC = () => {
   const [connectModalService, setConnectModalService] = useState<IntegrationRecord | null>(null);
   const [accessTokenInput, setAccessTokenInput] = useState('');
   const [oauthSetupModal, setOauthSetupModal] = useState<IntegrationRecord | null>(null);
+  const [googleConnectTab, setGoogleConnectTab] = useState<'app_password' | 'oauth'>('app_password');
+  const [gmailEmail, setGmailEmail] = useState('');
+  const [gmailAppPassword, setGmailAppPassword] = useState('');
+  const [googleCalendarIcsUrl, setGoogleCalendarIcsUrl] = useState('');
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [aiConfigModal, setAiConfigModal] = useState<boolean>(false);
+  const [aiProviderType, setAiProviderType] = useState<'ollama_local' | 'openai_compatible'>('ollama_local');
+  const [aiBaseUrl, setAiBaseUrl] = useState('http://localhost:11434/v1');
+  const [aiApiKey, setAiApiKey] = useState('');
+  const [aiModel, setAiModel] = useState('llama3.2:1b');
 
   const fetchIntegrations = async () => {
     try {
@@ -105,7 +116,17 @@ export const IntegrationsView: React.FC = () => {
     if (!item) return;
 
     if (service === 'ollama' || service === 'openai_compatible') {
-      await handleVerify(service);
+      if (service === 'ollama') {
+        setAiProviderType('ollama_local');
+        setAiBaseUrl('http://localhost:11434/v1');
+        setAiModel('llama3.2:1b');
+      } else {
+        setAiProviderType('openai_compatible');
+        setAiBaseUrl('https://api.groq.com/openai/v1');
+        setAiModel('llama-3.3-70b-versatile');
+      }
+      setAiApiKey('');
+      setAiConfigModal(true);
       return;
     }
 
@@ -124,10 +145,10 @@ export const IntegrationsView: React.FC = () => {
           setAccessTokenInput('');
           setConnectModalService(item);
         } else {
+          setGoogleConnectTab(service === 'google' ? 'app_password' : 'oauth');
+          setOauthClientId('');
+          setOauthClientSecret('');
           setOauthSetupModal(item);
-          if (err?.response?.data?.detail) {
-            showNotice(err.response.data.detail, 'error');
-          }
         }
       } finally {
         setConnectingService(null);
@@ -140,6 +161,73 @@ export const IntegrationsView: React.FC = () => {
       setConnectModalService(item);
     } else {
       setOauthSetupModal(item);
+    }
+  };
+
+  const handleConnectGoogleAppPassword = async () => {
+    if (!gmailEmail.trim() || !gmailAppPassword.trim()) {
+      showNotice('Enter both your Gmail address and 16-character Google App Password.', 'error');
+      return;
+    }
+    try {
+      setConnectingService('google');
+      await api.post('/integrations/google/connect-app-password', {
+        email: gmailEmail.trim(),
+        app_password: gmailAppPassword.trim(),
+        calendar_ics_url: googleCalendarIcsUrl.trim() || null,
+      });
+      confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
+      showNotice('Gmail verified & connected via App Password!', 'success');
+      setOauthSetupModal(null);
+      setGmailAppPassword('');
+      await fetchIntegrations();
+    } catch (err: any) {
+      showNotice(err.response?.data?.detail || 'Gmail App Password verification failed.', 'error');
+    } finally {
+      setConnectingService(null);
+    }
+  };
+
+  const handleSaveAndLaunchOAuth = async () => {
+    if (!oauthSetupModal) return;
+    if (!oauthClientId.trim() || !oauthClientSecret.trim()) {
+      showNotice('Enter both Client ID and Client Secret.', 'error');
+      return;
+    }
+    try {
+      setConnectingService(oauthSetupModal.service);
+      const res = await api.post(`/integrations/${oauthSetupModal.service}/configure-oauth`, {
+        client_id: oauthClientId.trim(),
+        client_secret: oauthClientSecret.trim(),
+        redirect_uri: `${window.location.origin}/integrations/callback`,
+      });
+      if (res.data.auth_url) {
+        sessionStorage.setItem('oauth_pending_service', oauthSetupModal.service);
+        window.location.assign(res.data.auth_url);
+      }
+    } catch (err: any) {
+      showNotice(err.response?.data?.detail || 'Failed to save OAuth configuration.', 'error');
+      setConnectingService(null);
+    }
+  };
+
+  const handleConfigureAIProvider = async () => {
+    try {
+      setConnectingService(aiProviderType === 'ollama_local' ? 'ollama' : 'openai_compatible');
+      await api.post('/integrations/ai-provider/configure', {
+        provider: aiProviderType,
+        base_url: aiBaseUrl.trim() || null,
+        api_key: aiProviderType === 'openai_compatible' ? aiApiKey.trim() : null,
+        chat_model: aiModel.trim() || null,
+      });
+      confetti({ particleCount: 40, spread: 50, origin: { y: 0.6 } });
+      showNotice(`AI provider verified and active (${aiModel})!`, 'success');
+      setAiConfigModal(false);
+      await fetchIntegrations();
+    } catch (err: any) {
+      showNotice(err.response?.data?.detail || 'AI provider check failed.', 'error');
+    } finally {
+      setConnectingService(null);
     }
   };
 
@@ -360,14 +448,22 @@ export const IntegrationsView: React.FC = () => {
                 <div className="pt-3 border-t border-slate-800/60 flex items-center justify-between gap-2">
                   {isConnected ? (
                     item.service === 'ollama' || item.service === 'openai_compatible' ? (
-                      <button
-                        onClick={() => handleVerify(item.service)}
-                        disabled={isSyncing}
-                        className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-xs font-semibold text-slate-200 transition disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                        {isSyncing ? 'Testing...' : 'Verify Endpoint'}
-                      </button>
+                      <>
+                        <button
+                          onClick={() => handleVerify(item.service)}
+                          disabled={isSyncing}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-xs font-semibold text-slate-200 transition disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                          {isSyncing ? 'Testing...' : 'Verify'}
+                        </button>
+                        <button
+                          onClick={() => handleConnect(item.service)}
+                          className="px-3 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition"
+                        >
+                          Configure
+                        </button>
+                      </>
                     ) : (
                       <>
                         <button
@@ -489,18 +585,20 @@ export const IntegrationsView: React.FC = () => {
         </div>
       )}
 
-      {/* OAuth Setup Instructions Modal (Google / Microsoft when OAuth keys are not yet in .env) */}
+      {/* Google / Microsoft Interactive Connect Modal (App Password + Calendar iCal OR Live OAuth Setup) */}
       {oauthSetupModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-3xl bg-slate-900 border border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400">
-                  <AlertCircle className="w-5 h-5" />
+                <div className="p-2.5 rounded-xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400">
+                  <Mail className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-sm text-white">OAuth Credentials Required — {oauthSetupModal.name}</h3>
-                  <span className="text-[10px] text-amber-400 font-mono">real oauth2 + pkce</span>
+                  <h3 className="font-bold text-sm text-white">Connect {oauthSetupModal.name}</h3>
+                  <span className="text-[10px] text-indigo-400 font-mono">
+                    {oauthSetupModal.service === 'google' ? 'App Password IMAP/SMTP or OAuth2' : 'OAuth2 + PKCE Setup'}
+                  </span>
                 </div>
               </div>
               <button
@@ -511,27 +609,237 @@ export const IntegrationsView: React.FC = () => {
               </button>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              To connect your real {oauthSetupModal.name} account, add your OAuth application client credentials to the server <code className="text-indigo-300">.env</code> file and restart the FastAPI backend:
-            </p>
+            {oauthSetupModal.service === 'google' && (
+              <div className="flex gap-2 p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                <button
+                  onClick={() => setGoogleConnectTab('app_password')}
+                  className={`flex-1 py-1.5 rounded-lg font-semibold transition ${
+                    googleConnectTab === 'app_password' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Gmail App Password (Instant)
+                </button>
+                <button
+                  onClick={() => setGoogleConnectTab('oauth')}
+                  className={`flex-1 py-1.5 rounded-lg font-semibold transition ${
+                    googleConnectTab === 'oauth' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Google OAuth2 Keys
+                </button>
+              </div>
+            )}
 
-            <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-indigo-300 overflow-x-auto">
-              {oauthSetupModal.service === 'google'
-                ? `FRONTEND_URL="${window.location.origin}"\nGOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"\nGOOGLE_CLIENT_SECRET="your-client-secret"\nGOOGLE_REDIRECT_URI="${window.location.origin}/integrations/callback"`
-                : `FRONTEND_URL="${window.location.origin}"\nMICROSOFT_CLIENT_ID="your-azure-client-id"\nMICROSOFT_CLIENT_SECRET="your-azure-client-secret"\nMICROSOFT_REDIRECT_URI="${window.location.origin}/integrations/callback"`}
-            </pre>
+            {oauthSetupModal.service === 'google' && googleConnectTab === 'app_password' ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Connect your real Gmail inbox &amp; outbound SMTP right away using a Google App Password (no Google Cloud Console needed). Generate one in{' '}
+                  <a
+                    href="https://myaccount.google.com/apppasswords"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-indigo-400 underline"
+                  >
+                    myaccount.google.com/apppasswords
+                  </a>.
+                </p>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Gmail Address</label>
+                  <input
+                    type="email"
+                    value={gmailEmail}
+                    onChange={(e) => setGmailEmail(e.target.value)}
+                    placeholder="you@gmail.com"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">16-Char App Password</label>
+                  <input
+                    type="password"
+                    value={gmailAppPassword}
+                    onChange={(e) => setGmailAppPassword(e.target.value)}
+                    placeholder="abcd efgh ijkl mnop"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Google Calendar Private iCal URL (Optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={googleCalendarIcsUrl}
+                    onChange={(e) => setGoogleCalendarIcsUrl(e.target.value)}
+                    placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    onClick={() => setOauthSetupModal(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleConnectGoogleAppPassword}
+                    disabled={connectingService !== null}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    {connectingService ? 'Verifying Gmail...' : 'Verify & Connect Gmail'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Paste your {oauthSetupModal.service === 'google' ? 'Google Cloud' : 'Microsoft Entra'} OAuth Client ID &amp; Secret below—no manual file editing or restart needed. Register this Redirect URI:
+                  <code className="block mt-1 text-[11px] text-indigo-300 break-all">{`${window.location.origin}/integrations/callback`}</code>
+                </p>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">OAuth Client ID</label>
+                  <input
+                    type="text"
+                    value={oauthClientId}
+                    onChange={(e) => setOauthClientId(e.target.value)}
+                    placeholder="your-client-id"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">OAuth Client Secret</label>
+                  <input
+                    type="password"
+                    value={oauthClientSecret}
+                    onChange={(e) => setOauthClientSecret(e.target.value)}
+                    placeholder="your-client-secret"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    onClick={() => setOauthSetupModal(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleSaveAndLaunchOAuth}
+                    disabled={connectingService !== null}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition disabled:opacity-50"
+                  >
+                    <Power className="w-4 h-4" />
+                    {connectingService ? 'Launching...' : 'Save & Authorize'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-            <div className="p-3 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 text-[11px] text-indigo-300 leading-relaxed">
-              Register this exact Authorized Redirect URI in your {oauthSetupModal.service === 'google' ? 'Google Cloud Console' : 'Microsoft Entra ID App Registration'}:
-              <div className="mt-1 font-mono text-white break-all">{`${window.location.origin}/integrations/callback`}</div>
+      {/* AI Provider & Free Cloud API Configuration Modal */}
+      {aiConfigModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-3xl bg-slate-900 border border-slate-800 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2.5 rounded-xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-white">Configure Sync AI Model Provider</h3>
+                  <span className="text-[10px] text-indigo-400 font-mono">Local Ollama or Free Cloud API (Groq / Gemini)</span>
+                </div>
+              </div>
+              <button onClick={() => setAiConfigModal(false)} className="text-slate-400 hover:text-slate-200">×</button>
             </div>
 
-            <div className="flex justify-end">
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
               <button
-                onClick={() => setOauthSetupModal(null)}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
+                onClick={() => {
+                  setAiProviderType('ollama_local');
+                  setAiBaseUrl('http://localhost:11434/v1');
+                  setAiModel('llama3.2:1b');
+                }}
+                className="p-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-indigo-500 text-left text-slate-200"
               >
-                Got It
+                <div className="font-semibold text-indigo-300">Ollama Local</div>
+                <div className="text-[10px] text-slate-400">Free Unlimited</div>
+              </button>
+              <button
+                onClick={() => {
+                  setAiProviderType('openai_compatible');
+                  setAiBaseUrl('https://api.groq.com/openai/v1');
+                  setAiModel('llama-3.3-70b-versatile');
+                }}
+                className="p-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-indigo-500 text-left text-slate-200"
+              >
+                <div className="font-semibold text-indigo-300">Groq Cloud</div>
+                <div className="text-[10px] text-slate-400">Free API Tier</div>
+              </button>
+              <button
+                onClick={() => {
+                  setAiProviderType('openai_compatible');
+                  setAiBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai');
+                  setAiModel('gemini-2.0-flash');
+                }}
+                className="p-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-indigo-500 text-left text-slate-200"
+              >
+                <div className="font-semibold text-indigo-300">Google Gemini</div>
+                <div className="text-[10px] text-slate-400">Free AI Studio Key</div>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Endpoint Base URL</label>
+                <input
+                  type="text"
+                  value={aiBaseUrl}
+                  onChange={(e) => setAiBaseUrl(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 outline-none focus:border-indigo-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Model Name</label>
+                <input
+                  type="text"
+                  value={aiModel}
+                  onChange={(e) => setAiModel(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 outline-none focus:border-indigo-500 font-mono"
+                />
+              </div>
+              {aiProviderType === 'openai_compatible' && (
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">API Key</label>
+                  <input
+                    type="password"
+                    value={aiApiKey}
+                    onChange={(e) => setAiApiKey(e.target.value)}
+                    placeholder="gsk_... or AIza..."
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setAiConfigModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfigureAIProvider}
+                disabled={connectingService !== null}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                {connectingService ? 'Testing...' : 'Verify & Activate AI'}
               </button>
             </div>
           </div>
