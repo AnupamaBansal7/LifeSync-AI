@@ -212,3 +212,179 @@ async def test_phase14_end_to_end_inbox_focus_planner_review_workflow():
             assert rev["metrics_json"]["focus_minutes"] >= 45
     finally:
         await _cleanup(user.id)
+
+
+async def test_github_notion_and_microsoft_real_integrations():
+    from unittest.mock import MagicMock
+    from app.core.security import encrypt_secret
+    from app.models.ai_system import KnowledgeDocument
+    from app.models.user import UserIntegration
+
+    user, tok = await _create_user("multiint")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    def _mock_response(status_code: int, json_body, headers_map=None):
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.json.return_value = json_body
+        resp.headers = headers_map or {}
+        resp.text = str(json_body)
+        return resp
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Invalid GitHub token is rejected (400)
+            bad_gh = MagicMock()
+            bad_gh.__aenter__ = AsyncMock(return_value=bad_gh)
+            bad_gh.__aexit__ = AsyncMock(return_value=False)
+            bad_gh.get = AsyncMock(return_value=_mock_response(401, {"message": "Bad credentials"}))
+            with patch("app.services.integrations_service.httpx.AsyncClient", return_value=bad_gh):
+                r_bad = await client.post(
+                    "/api/v1/integrations/github/connect-token",
+                    json={"token": "ghp_invalid_token_123456"},
+                    headers=headers,
+                )
+                assert r_bad.status_code == 400
+
+            # 2. Valid GitHub PAT connects, verifies, and deduplicates issue sync into Tasks
+            gh_client = MagicMock()
+            gh_client.__aenter__ = AsyncMock(return_value=gh_client)
+            gh_client.__aexit__ = AsyncMock(return_value=False)
+
+            async def _gh_get(url, **kwargs):
+                if url.endswith("/user"):
+                    return _mock_response(200, {"login": "octocat", "email": "octo@github.com"}, {"X-OAuth-Scopes": "read:user, repo"})
+                if url.endswith("/issues"):
+                    return _mock_response(
+                        200,
+                        [
+                            {
+                                "number": 42,
+                                "title": "Fix OAuth refresh concurrency bug",
+                                "html_url": "https://github.com/org/repo/issues/42",
+                                "body": "Resolve token refresh race.",
+                                "labels": [{"name": "bug"}],
+                                "repository": {"full_name": "org/lifesync"},
+                            }
+                        ],
+                    )
+                return _mock_response(404, {})
+
+            gh_client.get = _gh_get
+            with patch("app.services.integrations_service.httpx.AsyncClient", return_value=gh_client):
+                c_gh = await client.post(
+                    "/api/v1/integrations/github/connect-token",
+                    json={"token": "ghp_real_valid_pat_token_123456"},
+                    headers=headers,
+                )
+                assert c_gh.status_code == 200
+                assert c_gh.json()["login"] == "octocat"
+
+                v_gh = await client.post("/api/v1/integrations/github/verify", headers=headers)
+                assert v_gh.status_code == 200 and v_gh.json()["connected"] is True
+
+                s1 = await client.post("/api/v1/integrations/github/sync", headers=headers)
+                assert s1.status_code == 200
+                assert s1.json()["summary"]["inserted"] == 1
+
+                s2 = await client.post("/api/v1/integrations/github/sync", headers=headers)
+                assert s2.status_code == 200
+                assert s2.json()["summary"]["inserted"] == 0
+
+            # 3. Notion secret verifies & syncs workspace pages into KnowledgeDocument RAG
+            nt_client = MagicMock()
+            nt_client.__aenter__ = AsyncMock(return_value=nt_client)
+            nt_client.__aexit__ = AsyncMock(return_value=False)
+
+            async def _nt_get(url, **kwargs):
+                if url.endswith("/users/me"):
+                    return _mock_response(200, {"name": "LifeSync Bot", "bot": {"workspace_name": "Engineering HQ"}})
+                if "/blocks/" in url:
+                    return _mock_response(
+                        200,
+                        {"results": [{"type": "paragraph", "paragraph": {"rich_text": [{"plain_text": "PostgreSQL + ARQ production checklist."}]}}]},
+                    )
+                return _mock_response(404, {})
+
+            async def _nt_post(url, **kwargs):
+                if url.endswith("/search"):
+                    return _mock_response(
+                        200,
+                        {
+                            "results": [
+                                {
+                                    "id": "page-abc-123",
+                                    "url": "https://notion.so/page-abc-123",
+                                    "properties": {"Name": {"type": "title", "title": [{"plain_text": "Architecture Runbook"}]}},
+                                }
+                            ]
+                        },
+                    )
+                return _mock_response(404, {})
+
+            nt_client.get = _nt_get
+            nt_client.post = _nt_post
+            with patch("app.services.integrations_service.httpx.AsyncClient", return_value=nt_client):
+                c_nt = await client.post(
+                    "/api/v1/integrations/notion/connect-token",
+                    json={"token": "ntn_valid_secret_token_987654"},
+                    headers=headers,
+                )
+                assert c_nt.status_code == 200
+
+                s_nt = await client.post("/api/v1/integrations/notion/sync", headers=headers)
+                assert s_nt.status_code == 200
+                assert s_nt.json()["summary"]["pages_synced"] == 1
+                assert s_nt.json()["summary"]["chunks_ingested"] >= 1
+
+            # 4. Microsoft Outlook Calendar sync deduplicates Graph /me/events
+            async with AsyncSessionLocal() as db:
+                db.add(
+                    UserIntegration(
+                        user_id=user.id,
+                        service="microsoft",
+                        status="connected",
+                        account_email="user@outlook.com",
+                        access_token=encrypt_secret("real-graph-access-token"),
+                        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+                    )
+                )
+                await db.commit()
+
+            start_ev = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
+            ms_client = MagicMock()
+            ms_client.__aenter__ = AsyncMock(return_value=ms_client)
+            ms_client.__aexit__ = AsyncMock(return_value=False)
+            ms_client.get = AsyncMock(
+                return_value=_mock_response(
+                    200,
+                    {
+                        "value": [
+                            {
+                                "id": "ms-evt-555",
+                                "subject": "Outlook Quarterly Planning",
+                                "start": {"dateTime": start_ev.isoformat()},
+                                "end": {"dateTime": (start_ev + timedelta(hours=1)).isoformat()},
+                            }
+                        ]
+                    },
+                )
+            )
+            with patch("app.services.integrations_service.httpx.AsyncClient", return_value=ms_client):
+                ms1 = await client.post("/api/v1/integrations/microsoft/sync", headers=headers)
+                assert ms1.status_code == 200
+                assert ms1.json()["summary"]["calendar"]["inserted"] == 1
+
+                ms2 = await client.post("/api/v1/integrations/microsoft/sync", headers=headers)
+                assert ms2.status_code == 200
+                assert ms2.json()["summary"]["calendar"]["inserted"] == 0
+
+            async with AsyncSessionLocal() as db:
+                gh_tasks = (await db.execute(select(Task).where(Task.user_id == user.id, Task.created_by_agent == "GitHubSync"))).scalars().all()
+                nt_docs = (await db.execute(select(KnowledgeDocument).where(KnowledgeDocument.user_id == user.id))).scalars().all()
+                ms_evts = (await db.execute(select(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.source == "microsoft_calendar"))).scalars().all()
+                assert len(gh_tasks) == 1
+                assert len(nt_docs) >= 1
+                assert len(ms_evts) == 1
+    finally:
+        await _cleanup(user.id)

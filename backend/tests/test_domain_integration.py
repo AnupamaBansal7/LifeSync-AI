@@ -180,7 +180,7 @@ async def test_phase6_focus_session_idempotent_completion_habits_and_calendar_ic
             assert h_res.status_code == 201
             h_id = h_res.json()["id"]
 
-            today = date.today()
+            today = datetime.now(timezone.utc).date()
             await client.post(
                 f"/api/v1/habits/{h_id}/log",
                 json={"log_date": (today - timedelta(days=2)).isoformat(), "status": "completed", "quantity_value": 5.0},
