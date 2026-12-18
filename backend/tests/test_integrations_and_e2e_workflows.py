@@ -388,3 +388,134 @@ async def test_github_notion_and_microsoft_real_integrations():
                 assert len(ms_evts) == 1
     finally:
         await _cleanup(user.id)
+
+
+async def test_llm_conversational_reply_and_gmail_app_password_flows():
+    from unittest.mock import MagicMock
+    from app.ai.orchestrator import run_multi_agent_pipeline
+    from app.ai.providers.ollama_local import OllamaLocalProvider
+    from app.ai.providers.registry import ProviderRegistry, SmartRoutingAIProvider
+    from app.core.config import settings
+
+    user, tok = await _create_user("aigmail")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    try:
+        # 1. Verify ProviderRegistry falls back to Ollama when cloud key is placeholder
+        with patch.object(settings, "DEFAULT_AI_PROVIDER", "openai_compatible"), patch.object(
+            settings, "OPENAI_API_KEY", "sk-your-key-placeholder"
+        ):
+            ProviderRegistry.reset_cache()
+            prov = ProviderRegistry.get_provider()
+            assert isinstance(prov, SmartRoutingAIProvider)
+            assert prov.provider_name == "ollama_local"
+
+        # 2. Verify OllamaLocalProvider auto-discovers pulled model (e.g. llama3.2:1b) when configured model missing
+        ol = OllamaLocalProvider(chat_model="llama3.1:8b")
+        tags_resp = MagicMock()
+        tags_resp.status_code = 200
+        tags_resp.json.return_value = {"models": [{"name": "llama3.2:1b"}]}
+        ol_client = MagicMock()
+        ol_client.__aenter__ = AsyncMock(return_value=ol_client)
+        ol_client.__aexit__ = AsyncMock(return_value=False)
+        ol_client.get = AsyncMock(return_value=tags_resp)
+        with patch("app.ai.providers.ollama_local.httpx.AsyncClient", return_value=ol_client):
+            resolved = await ol.resolve_chat_model()
+            assert resolved == "llama3.2:1b"
+
+        # 3. Verify orchestrator uses direct contextual LLM content when no tool calls returned (instead of fixed boilerplate)
+        fake_provider = MagicMock()
+        fake_provider.provider_name = "ollama_local"
+        fake_provider.chat_complete_with_tools = AsyncMock(
+            return_value={
+                "content": "Focus on your highest-leverage deliverable first, then take a 10-minute reset walk.",
+                "tool_calls": [],
+            }
+        )
+        fake_provider.generate_embedding = AsyncMock(return_value=None)
+        async with AsyncSessionLocal() as db:
+            with patch("app.ai.providers.ProviderRegistry.get_provider", return_value=fake_provider):
+                _conv, run, _steps, _approvals = await run_multi_agent_pipeline(
+                    db=db,
+                    user=user,
+                    user_message="How should I structure my deep work session today?",
+                    active_role="personal",
+                )
+                assert "highest-leverage deliverable" in run.final_response
+                assert getattr(run, "spoken_reply", None)
+
+        # 4. Verify Gmail App Password IMAP/SMTP connect + Calendar .ics sync + OAuth runtime config
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            fake_imap = MagicMock()
+            fake_imap.login = MagicMock(return_value=("OK", [b"Logged in"]))
+            fake_imap.select = MagicMock(return_value=("OK", [b"1"]))
+            fake_imap.search = MagicMock(return_value=("OK", [b"1"]))
+            raw_rfc822 = (
+                b"From: mentor@university.edu\r\n"
+                b"To: student@gmail.com\r\n"
+                b"Subject: Capstone Feedback Ready\r\n"
+                b"Date: Thu, 17 Dec 2026 18:00:00 +0000\r\n"
+                b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+                b"Please submit the final report before Friday."
+            )
+            fake_imap.fetch = MagicMock(return_value=("OK", [(b"1 (FLAGS (\\Unseen))", raw_rfc822)]))
+            fake_imap.logout = MagicMock(return_value=("BYE", [b"Logging out"]))
+
+            ics_body = (
+                "BEGIN:VCALENDAR\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:ics-evt-900\r\n"
+                "SUMMARY:Live iCal Seminar\r\n"
+                "DTSTART:20261220T100000Z\r\n"
+                "DTEND:20261220T113000Z\r\n"
+                "END:VEVENT\r\n"
+                "END:VCALENDAR\r\n"
+            )
+            ics_resp = MagicMock()
+            ics_resp.status_code = 200
+            ics_resp.text = ics_body
+            ics_client = MagicMock()
+            ics_client.__aenter__ = AsyncMock(return_value=ics_client)
+            ics_client.__aexit__ = AsyncMock(return_value=False)
+            ics_client.get = AsyncMock(return_value=ics_resp)
+
+            fake_smtp = MagicMock()
+            fake_smtp.__enter__ = MagicMock(return_value=fake_smtp)
+            fake_smtp.__exit__ = MagicMock(return_value=False)
+
+            with patch("app.services.integrations_service.imaplib.IMAP4_SSL", return_value=fake_imap), patch(
+                "app.services.integrations_service._is_safe_https_feed_url", return_value=True
+            ), patch("app.services.integrations_service.httpx.AsyncClient", return_value=ics_client), patch(
+                "app.services.integrations_service.smtplib.SMTP_SSL", return_value=fake_smtp
+            ):
+                r_conn = await client.post(
+                    "/api/v1/integrations/google/connect-app-password",
+                    json={
+                        "email": "student@gmail.com",
+                        "app_password": "abcd efgh ijkl mnop",
+                        "calendar_ics_url": "https://calendar.google.com/calendar/ical/example/basic.ics",
+                    },
+                    headers=headers,
+                )
+                assert r_conn.status_code == 200
+                assert r_conn.json()["mode"] == "app_password"
+
+                r_mail = await client.get("/api/v1/email/messages", headers=headers)
+                assert r_mail.status_code == 200
+                assert r_mail.json()["connected"] is True
+                assert r_mail.json()["messages"][0]["subject"] == "Capstone Feedback Ready"
+
+                r_send = await client.post(
+                    "/api/v1/email/send",
+                    json={"to": "mentor@university.edu", "subject": "Re: Feedback", "body": "Thank you!"},
+                    headers=headers,
+                )
+                assert r_send.status_code == 200
+                assert r_send.json()["success"] is True
+
+                r_sync = await client.post("/api/v1/integrations/google/sync", headers=headers)
+                assert r_sync.status_code == 200
+                assert r_sync.json()["summary"]["calendar"]["inserted"] == 1
+    finally:
+        ProviderRegistry.reset_cache()
+        await _cleanup(user.id)
