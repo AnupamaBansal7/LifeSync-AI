@@ -254,6 +254,22 @@ class SupervisorAgent:
             return voice_appr
 
         q_low = user_message.lower().strip()
+        is_informational_question = q_low.startswith((
+            "what ", "why ", "how ", "who ", "when ", "where ", "which ",
+            "explain ", "tell me ", "summarize ", "list ", "show ", "hi", "hello", "hey",
+        )) or (
+            q_low.endswith("?")
+            and not any(v in q_low for v in ("create ", "add ", "schedule ", "book ", "draft ", "send ", "plan my day", "generate doc"))
+        )
+
+        if is_informational_question:
+            return {
+                "mode": "CONVERSATION",
+                "status": "completed",
+                "spoken_reply": "",
+                "display_reply": "",
+                "agent_trace": [],
+            }
 
         # 2. Compound Multi-Agent Planning (e.g. Finish assignment by Friday + schedule focus block tomorrow at 10 AM)
         is_compound = (
