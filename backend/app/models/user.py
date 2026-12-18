@@ -14,6 +14,7 @@ class User(Base, UUIDTimestampMixin):
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_onboarded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # Relationships
@@ -87,6 +88,7 @@ class UserPreference(Base, UUIDTimestampMixin):
     theme: Mapped[str] = mapped_column(String(20), default="dark", nullable=False)
     reduced_motion: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     ai_auto_approve_low_risk: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     training_data_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     notification_settings: Mapped[dict] = mapped_column(
         JSONB,

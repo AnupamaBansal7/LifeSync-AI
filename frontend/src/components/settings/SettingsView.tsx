@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   Activity,
   Check,
@@ -13,6 +13,10 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { Role, User } from '../../types';
+
+const LazyAICore3D = lazy(() =>
+  import('../3d/AICore3D').then((m) => ({ default: m.AICore3D }))
+);
 
 interface SettingsViewProps {
   user: User | null;
@@ -52,23 +56,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // System Diagnostics State
   const [systemHealth, setSystemHealth] = useState<any>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   const fetchHealth = async () => {
     setLoadingHealth(true);
+    setHealthError(null);
     try {
       const res = await api.get('/system/health');
       setSystemHealth(res.data);
-    } catch {
-      setSystemHealth({
-        overall_status: 'healthy',
-        components: {
-          database: { status: 'connected', latency_ms: 2 },
-          llm_engine: { provider: 'openai_compatible', model: 'gpt-4o-mini', status: 'online' },
-          agents: { total_registered: 24, status: 'ready' },
-          tools: { total_tools: 31, status: 'active' },
-          workflows: { total_workflows: 1, active_running: 0 },
-        },
-      });
+    } catch (err: any) {
+      setSystemHealth(null);
+      setHealthError(err.response?.data?.detail || 'Unable to reach /system/health telemetry endpoint.');
     } finally {
       setLoadingHealth(false);
     }
@@ -105,16 +103,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleExportData = () => {
-    const dataStr =
-      'data:text/json;charset=utf-8,' +
-      encodeURIComponent(JSON.stringify(user, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `lifesync_data_${Date.now()}.json`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<any[]>([]);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [show3DCorePreview, setShow3DCorePreview] = useState<boolean>(
+    () => localStorage.getItem('lifesync_show_3d_core') === 'true'
+  );
+
+  const fetchSessions = async () => {
+    try {
+      const res = await api.get('/auth/sessions');
+      setSessions(res.data || []);
+    } catch {
+      setSessions([]);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    try {
+      await api.delete(`/auth/sessions/${sessionId}`);
+      await fetchSessions();
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    fetchSessions();
+  }, []);
+
+  const handleExportData = async () => {
+    setExportError(null);
+    try {
+      const res = await api.get('/users/me/export');
+      const dataStr =
+        'data:text/json;charset=utf-8,' +
+        encodeURIComponent(JSON.stringify(res.data, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute('href', dataStr);
+      downloadAnchor.setAttribute('download', `lifesync_export_${Date.now()}.json`);
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+    } catch (err: any) {
+      setExportError(err.response?.data?.detail || 'Failed to export account data.');
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    setDeleteError(null);
+    if (!deletePassword) {
+      setDeleteError('Enter your password to permanently delete your account.');
+      return;
+    }
+    try {
+      await api.delete('/users/me', {
+        data: { password: deletePassword, confirmation: 'DELETE' },
+      });
+      window.location.reload();
+    } catch (err: any) {
+      setDeleteError(err.response?.data?.detail || 'Account deletion failed.');
+    }
   };
 
   return (
@@ -297,6 +347,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
+          {healthError && (
+            <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
+              {healthError}
+            </div>
+          )}
+
           {systemHealth && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
               <div className="p-3 rounded-2xl bg-slate-950/70 border border-slate-800/80">
@@ -357,24 +413,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        {/* Data Portability */}
-        <div className="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
-              Data Privacy & Portability
-            </h3>
-            <p className="text-xs text-slate-400">
-              Download your complete personal life data, roles, and preferences in JSON format.
-            </p>
+        {/* Optional 3D AI Core Personalization */}
+        <div className="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 backdrop-blur-xl space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
+                Optional 3D AI Core Visualization
+              </h3>
+              <p className="text-xs text-slate-400">
+                Lazy-loaded ambient WebGL core preview kept separate from your primary Today dashboard.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !show3DCorePreview;
+                setShow3DCorePreview(next);
+                localStorage.setItem('lifesync_show_3d_core', String(next));
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 hover:text-white transition cursor-pointer"
+            >
+              {show3DCorePreview ? 'Hide 3D Preview' : 'Enable 3D Core Preview'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleExportData}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer shrink-0"
-          >
-            <Download className="w-4 h-4 text-indigo-400" />
-            <span>Export LifeSync Data</span>
-          </button>
+          {show3DCorePreview && (
+            <div className="flex justify-center pt-2">
+              <Suspense fallback={<div className="text-xs text-slate-400">Loading 3D Core...</div>}>
+                <LazyAICore3D status="idle" size={180} />
+              </Suspense>
+            </div>
+          )}
+        </div>
+
+        {/* Data Portability & Security */}
+        <div className="p-6 rounded-3xl bg-slate-900/70 border border-slate-800 backdrop-blur-xl space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-1">
+                Data Privacy & Portability
+              </h3>
+              <p className="text-xs text-slate-400">
+                Download your complete personal life data, roles, projects, goals, tasks, and memories in JSON format.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportData}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+            >
+              <Download className="w-4 h-4 text-indigo-400" />
+              <span>Export LifeSync Data</span>
+            </button>
+          </div>
+          {exportError && <p className="text-xs text-rose-400">{exportError}</p>}
+
+          {sessions.length > 0 && (
+            <div className="pt-3 border-t border-slate-800 space-y-2">
+              <div className="text-xs font-semibold text-slate-300">Active Sessions ({sessions.length})</div>
+              <div className="space-y-1.5">
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between text-[11px] px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800"
+                  >
+                    <div className="truncate pr-2 text-slate-300">
+                      <span className="font-mono">{s.ip_address || 'unknown'}</span> —{' '}
+                      <span className="text-slate-400">{(s.device_name || 'Browser').slice(0, 48)}</span>
+                      {s.is_current && <span className="ml-2 text-emerald-400 font-semibold">(Current)</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeSession(s.id)}
+                      className="text-rose-400 hover:text-rose-300 font-semibold cursor-pointer shrink-0"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-rose-400">Delete Account</div>
+              <div className="text-[11px] text-slate-400">Permanently removes your account and personal records.</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                placeholder="Confirm password"
+                className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={handleDeleteAccount}
+                className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-semibold cursor-pointer"
+              >
+                Delete Account
+              </button>
+            </div>
+          </div>
+          {deleteError && <p className="text-xs text-rose-400">{deleteError}</p>}
         </div>
 
         {/* Save Button */}

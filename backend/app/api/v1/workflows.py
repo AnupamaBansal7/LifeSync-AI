@@ -145,11 +145,20 @@ async def resume_workflow(
     db: AsyncSession = Depends(get_db),
 ):
     """Resume execution of an awaiting-approval or paused workflow."""
-    wf = await WorkflowEngineService.resume_workflow(db, workflow_id)
+    res_check = await db.execute(
+        select(WorkflowExecution).where(
+            WorkflowExecution.id == workflow_id,
+            WorkflowExecution.user_id == current_user.id,
+        )
+    )
+    if not res_check.scalar_one_or_none():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+
+    wf = await WorkflowEngineService.resume_workflow(db, workflow_id, user_id=current_user.id)
     res = await db.execute(
         select(WorkflowExecution)
         .options(selectinload(WorkflowExecution.steps))
-        .where(WorkflowExecution.id == wf.id)
+        .where(WorkflowExecution.id == wf.id, WorkflowExecution.user_id == current_user.id)
     )
     return res.scalar_one()
 
@@ -161,10 +170,19 @@ async def cancel_workflow(
     db: AsyncSession = Depends(get_db),
 ):
     """Safely cancel an active workflow."""
-    wf = await WorkflowEngineService.cancel_workflow(db, workflow_id)
+    res_check = await db.execute(
+        select(WorkflowExecution).where(
+            WorkflowExecution.id == workflow_id,
+            WorkflowExecution.user_id == current_user.id,
+        )
+    )
+    if not res_check.scalar_one_or_none():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+
+    wf = await WorkflowEngineService.cancel_workflow(db, workflow_id, user_id=current_user.id)
     res = await db.execute(
         select(WorkflowExecution)
         .options(selectinload(WorkflowExecution.steps))
-        .where(WorkflowExecution.id == wf.id)
+        .where(WorkflowExecution.id == wf.id, WorkflowExecution.user_id == current_user.id)
     )
     return res.scalar_one()

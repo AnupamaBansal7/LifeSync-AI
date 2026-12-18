@@ -1,17 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Bot,
-  Brain,
+  Bell,
+  BookOpen,
   Calendar,
   CheckCircle2,
   Compass,
   Flame,
-  LayoutDashboard,
+  FolderKanban,
+  Inbox,
+  Mail,
   PieChart,
+  Plus,
   Search,
   Settings,
   Sparkles,
+  Sun,
   Target,
+  Timer,
   Workflow,
   X,
 } from 'lucide-react';
@@ -22,6 +27,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelectTab: (tab: NavTab) => void;
   onSelectRole: (role: string) => void;
+  onOpenQuickCapture?: () => void;
   availableRoles: string[];
 }
 
@@ -30,17 +36,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   onSelectTab,
   onSelectRole,
+  onOpenQuickCapture,
   availableRoles,
 }) => {
   const [query, setQuery] = useState('');
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        if (isOpen) onClose();
-        else onClose(); // parent toggles
-      } else if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape' && isOpen) {
         onClose();
       }
     };
@@ -51,79 +54,85 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (!isOpen) return null;
 
   const actions = [
-    { label: 'Go to Command Center', icon: LayoutDashboard, action: () => onSelectTab('overview') },
-    { label: 'Chat with AI Assistant', icon: Sparkles, action: () => onSelectTab('assistant') },
-    { label: 'View AI Agents Ecosystem', icon: Bot, action: () => onSelectTab('agents') },
-    { label: 'View Tasks & Kanban Board', icon: CheckCircle2, action: () => onSelectTab('tasks') },
-    { label: 'View Calendar & Time Blocks', icon: Calendar, action: () => onSelectTab('calendar') },
-    { label: 'View Goals & Roadmaps', icon: Target, action: () => onSelectTab('goals') },
+    ...(onOpenQuickCapture
+      ? [{ label: 'Quick Capture to Universal Inbox', icon: Plus, action: onOpenQuickCapture }]
+      : []),
+    { label: 'Go to Today', icon: Sun, action: () => onSelectTab('today') },
+    { label: 'Open Universal Inbox', icon: Inbox, action: () => onSelectTab('inbox') },
+    { label: 'Open Adaptive Planner', icon: Calendar, action: () => onSelectTab('planner') },
+    { label: 'View Tasks & Kanban', icon: CheckCircle2, action: () => onSelectTab('tasks') },
+    { label: 'Open Projects Workspace', icon: FolderKanban, action: () => onSelectTab('projects') },
+    { label: 'View Goals & Milestones', icon: Target, action: () => onSelectTab('goals') },
     { label: 'Check Habits & Streaks', icon: Flame, action: () => onSelectTab('habits') },
+    { label: 'Start Focus Session', icon: Timer, action: () => onSelectTab('focus') },
+    { label: 'View Insights & Weekly Reviews', icon: PieChart, action: () => onSelectTab('insights') },
+    { label: 'Chat with AI Assistant', icon: Sparkles, action: () => onSelectTab('assistant') },
+    { label: 'Search Knowledge & Memory', icon: BookOpen, action: () => onSelectTab('knowledge') },
     { label: 'Manage Automations & Workflows', icon: Workflow, action: () => onSelectTab('automations') },
-    { label: 'Search Semantic Memory & RAG', icon: Brain, action: () => onSelectTab('memory') },
-    { label: 'View Productivity Analytics', icon: PieChart, action: () => onSelectTab('analytics') },
-    { label: 'System Settings & AI Providers', icon: Settings, action: () => onSelectTab('settings') },
+    { label: 'Open Email Workspace', icon: Mail, action: () => onSelectTab('email') },
+    { label: 'View Notifications', icon: Bell, action: () => onSelectTab('notifications') },
+    { label: 'Settings & Integrations', icon: Settings, action: () => onSelectTab('settings') },
+    { label: 'Advanced AI Agent Settings', icon: Settings, action: () => onSelectTab('agents') },
   ];
 
   const roleActions = availableRoles.map((r) => ({
-    label: `Switch to ${r.toUpperCase()} mode`,
+    label: `Switch context to ${r.toUpperCase()}`,
     icon: Compass,
     action: () => onSelectRole(r),
   }));
 
   const allItems = [...actions, ...roleActions];
-  const filtered = allItems.filter((item) =>
-    item.label.toLowerCase().includes(query.toLowerCase())
-  );
+  const filtered = allItems.filter((item) => item.label.toLowerCase().includes(query.toLowerCase()));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-150">
-      <div className="w-full max-w-xl rounded-2xl bg-slate-900 border border-slate-800 shadow-2xl overflow-hidden flex flex-col">
-        {/* Search Input Bar */}
-        <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-800">
-          <Search className="w-5 h-5 text-indigo-400 shrink-0" />
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-black/60 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command Palette"
+    >
+      <div className="w-full max-w-xl rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-2xl overflow-hidden flex flex-col">
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-[var(--border)]">
+          <Search className="w-4 h-4 text-[var(--primary)] shrink-0" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Type a command or jump to workspace..."
-            className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-400 outline-none"
+            className="w-full bg-transparent text-sm text-[var(--fg)] placeholder-[var(--fg-muted)] outline-none"
           />
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+            aria-label="Close command palette"
+            className="p-1 rounded-lg text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Results List */}
         <div className="max-h-80 overflow-y-auto p-2 space-y-1">
           {filtered.length === 0 ? (
-            <p className="text-xs text-slate-400 text-center py-6">No matching actions found.</p>
+            <p className="text-xs text-[var(--fg-muted)] text-center py-6">No matching actions found.</p>
           ) : (
             filtered.map((item, idx) => {
               const Icon = item.icon;
               return (
                 <button
+                  type="button"
                   key={idx}
                   onClick={() => {
                     item.action();
                     onClose();
                   }}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs text-slate-300 hover:bg-indigo-600/20 hover:text-white transition text-left cursor-pointer group"
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs text-[var(--fg)] hover:bg-indigo-600/15 transition text-left cursor-pointer"
                 >
-                  <Icon className="w-4 h-4 text-slate-400 group-hover:text-indigo-400 shrink-0" />
+                  <Icon className="w-4 h-4 text-[var(--primary)] shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </button>
               );
             })
           )}
-        </div>
-
-        {/* Footer shortcuts */}
-        <div className="px-4 py-2 border-t border-slate-800/60 bg-slate-950/50 flex items-center justify-between text-[11px] text-slate-400">
-          <span>Navigation Quick Jumper</span>
-          <span>Press ESC to close</span>
         </div>
       </div>
     </div>

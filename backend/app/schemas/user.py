@@ -105,6 +105,7 @@ class UserMeResponse(BaseModel):
     email: EmailStr
     full_name: str
     is_active: bool
+    is_email_verified: bool = False
     is_onboarded: bool
     created_at: datetime
     profile: Optional[UserProfileOut] = None

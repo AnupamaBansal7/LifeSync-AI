@@ -24,6 +24,8 @@ class CalendarEvent(Base, UUIDTimestampMixin):
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
     is_all_day: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # Prevents auto-rescheduler from moving fixed meetings
+    external_event_id: Mapped[Optional[str]] = mapped_column(String(255), index=True, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="local", nullable=False)
 
 
 class DailyPlan(Base, UUIDTimestampMixin):

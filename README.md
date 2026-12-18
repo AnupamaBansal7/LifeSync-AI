@@ -280,18 +280,51 @@ docker ps
 
 ## Running Automated Tests
 
-LifeSync AI comes with a dedicated unit and integration test suite verifying authentication security, tool execution, multi-agent dispatch, RAG chunking, and role automation:
+LifeSync AI 5.0 includes comprehensive unit, integration, security, and cross-module workflow suites across backend and frontend:
 
 ```bash
-# From the backend directory
-pytest tests -v
+# Backend pytest suite (from repository root, requires local PostgreSQL)
+backend\.venv\Scripts\python.exe -m pytest backend/tests -q
+
+# Frontend tests, typecheck/build & linter
+npm --prefix frontend run test
+npm --prefix frontend run build
+npm --prefix frontend run lint
 ```
 
-**Test Suite Coverage:**
-- `test_auth_security.py`: Password hashing, JWT token generation, refresh tokens, and payload validation.
-- `test_tools_and_agents.py`: Atomic tool validation, execution mocking, common agents registry, and role-specific agent activation.
-- `test_rag_and_training.py`: Deterministic document chunking, fallback embeddings, and opt-in JSONL fine-tuning dataset export.
-- `test_roles_and_automations.py`: Default role catalog (guaranteed `personal` primary), role switcher, and automation preset triggers.
+**Core Test Suites:**
+- `test_security_boundaries.py`: Refresh token rotation, reuse revocation, CSRF cookie protection, rate limiting, and strict tenant/FK ownership isolation.
+- `test_no_mock_data.py`: Verifies zero hardcoded mock data fallbacks, transparent degraded states, and real habit logs.
+- `test_today_dashboard.py`: Workload capacity calculations, explainable priority ranking, delayed milestone attention, and AI Action Center.
+- `test_universal_inbox.py`: Natural-language capture, classification, editable review, idempotent conversion, and failed-LLM recovery.
+- `test_domain_integration.py`: Circular dependency rejection, idempotent recurring tasks, Goal rollup cascades, Focus sessions, and `.ics` calendar export.
+- `test_persistent_assistant_rag.py`: Conversation CRUD/archive/search/SSE streaming, memory lifecycle/privacy toggles, and SHA-256 deduplicated RAG citations.
+- `test_adaptive_planner.py`: Deterministic interval scheduler preserving locked events, dependency ordering, infeasible deadline detection, and idempotent plan apply.
+- `test_automations_reliable.py`: Condition filters, `/dry-run`, atomic execution leases, idempotency windows, and ARQ `WorkerSettings`.
+- `test_reviews_and_context.py`: Weekly Life Reviews, evidence-gated behavioral patterns, next-week planning rollout, and cross-domain context builders.
+- `test_integrations_and_e2e_workflows.py`: Deduplicated Google Calendar sync, Gmail commitment staging to Inbox, Drive knowledge import, and end-to-end Workflows A–J.
+- `frontend/src/App.test.tsx`: Vitest suite covering Theme tokens, Auth security state, Today dashboard, Universal Inbox, Assistant Workspace, and 4-step Onboarding.
+
+---
+
+## LifeSync AI 5.0 System Architecture & Operations
+
+```mermaid
+flowchart LR
+  UI["React 19 + Router v7 + TanStack Query v5"] --> API["FastAPI Modular Monolith (/api/v1)"]
+  API --> PG["PostgreSQL + pgvector (Alembic Migrations)"]
+  API --> ARQ["ARQ Workers & Cron Scheduler (Redis)"]
+  API --> AI["Orchestrator + Policy Gateway + Shadow Execution"]
+  API --> Domain["Today | Inbox | Planner | Focus | Projects | Goals | Habits | Reviews"]
+  Domain --> Events["Transactional DomainEventBus"]
+```
+
+### Deployment & Production Operations
+1. **Environment Validation**: Production startup fails fast via `validate_production_security()` if `JWT_SECRET_KEY`, `INTEGRATION_ENCRYPTION_KEY`, `DATABASE_URL`, or CORS settings use insecure defaults (`ALLOW_DEV_MOCKS=false`).
+2. **Database Migrations**: Run `cd backend; alembic upgrade head` before launching uvicorn or workers.
+3. **Background Scheduler & Workers**: Run `arq app.workers.tasks.WorkerSettings` against Redis (configured in `docker-compose.prod.yml`).
+4. **Backup & Restore**: Take consistent PostgreSQL logical backups using `pg_dump -Fc -f lifesync_backup.dump "$DATABASE_URL"` and restore via `pg_restore --clean --no-owner -d "$DATABASE_URL" lifesync_backup.dump`.
+5. **Key v5 Endpoints**: `/inbox*`, `/planner*`, `/focus/sessions*`, `/reviews*`, `/context/summary`, `/projects/{id}/workspace`, `/agents/conversations*`, `/agents/chat/stream`, `/calendar/export.ics`.
 
 ---
 
@@ -344,7 +377,7 @@ LifeSync AI separates conversational generation from real-world state mutation. 
 | Module | Base Path | Methods & Descriptions |
 |---|---|---|
 | **Auth** | `/api/v1/auth` | `POST /register`, `POST /login`, `POST /refresh`, `GET /me`, `PUT /profile`, `PUT /preferences` |
-| **Onboarding** | `/api/v1/onboarding` | `GET /status`, `POST /complete` (6-step profile setup & module toggling) |
+| **Onboarding** | `/api/v1/users/onboarding` | `POST /onboarding` (4-step setup: life areas, timezone & work hours, initial goal, first daily plan) |
 | **Roles** | `/api/v1/roles` | `GET /catalog`, `GET /`, `POST /activate`, `DELETE /{role_id}`, `PUT /{id}/metadata` |
 | **Dashboard** | `/api/v1/dashboard` | `GET /summary` (role-aware productivity score, priorities, habits, events) |
 | **Tasks** | `/api/v1/tasks` | `GET /`, `POST /`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/breakdown` |

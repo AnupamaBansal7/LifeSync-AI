@@ -16,6 +16,7 @@ dependencies = [
     "pydantic-settings>=2.7.1",
     "email-validator>=2.2.0",
     "python-jose[cryptography]>=3.3.0",
+    "cryptography>=44.0.0",
     "passlib[bcrypt]>=1.7.4",
     "bcrypt>=4.2.1",
     "python-multipart>=0.0.20",
@@ -24,6 +25,7 @@ dependencies = [
     "arq>=0.26.1",
     "numpy>=2.2.1",
     "structlog>=24.4.0",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
@@ -33,7 +35,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-asyncio_mode = "strict"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
 

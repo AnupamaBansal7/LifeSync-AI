@@ -8,6 +8,7 @@ import {
   Layers,
   Lightbulb,
   Plus,
+  Sparkles,
   StickyNote,
   Target,
   Workflow,
@@ -36,6 +37,8 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   // Project Workspaces & Brain State
   const [projects, setProjects] = useState<Project[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectDesc, setNewProjectDesc] = useState('');
@@ -48,35 +51,14 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
 
   const fetchProjects = async () => {
     setLoadingProjects(true);
+    setProjectsError(null);
     try {
       const res = await api.get('/projects', {
         params: activeRole !== 'all' ? { role_context: activeRole } : undefined,
       });
       setProjects(res.data || []);
-    } catch {
-      // Offline fallback mock data
-      setProjects([
-        {
-          id: 'proj-1',
-          user_id: user?.id || 'demo-user',
-          name: 'LifeSync AI 4.0 Architecture',
-          description: 'Autonomous Multi-Agent Personal Life Management Operating System',
-          role_context: activeRole,
-          status: 'active',
-          target_date: '2026-12-31',
-          notes: [
-            'DAG workflow execution engine with step-level checkpointing and approval isolation.',
-            'Computer Use Agent integrated with Win32 window state inspection.',
-          ],
-          decisions: [
-            {
-              decision: 'Use Win32 ctypes for zero-latency active window inspection',
-              date: '2026-11-21',
-              rationale: 'Avoids heavy native extensions while remaining fully compatible with Windows.',
-            },
-          ],
-        },
-      ]);
+    } catch (err: any) {
+      setProjectsError(err.response?.data?.detail || 'Failed to load project workspaces from the server.');
     } finally {
       setLoadingProjects(false);
     }
@@ -89,6 +71,7 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectName.trim()) return;
+    setActionError(null);
 
     try {
       const res = await api.post('/projects', {
@@ -102,62 +85,48 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
       setNewProjectName('');
       setNewProjectDesc('');
       setNewProjectDate('');
-    } catch {
-      const fallbackProj: Project = {
-        id: `proj-${Date.now()}`,
-        user_id: user?.id || 'demo-user',
-        name: newProjectName,
-        description: newProjectDesc,
-        role_context: activeRole,
-        status: 'active',
-        target_date: newProjectDate || undefined,
-        notes: [],
-        decisions: [],
-      };
-      setProjects((prev) => [fallbackProj, ...prev]);
-      setShowCreateModal(false);
-      setNewProjectName('');
-      setNewProjectDesc('');
-      setNewProjectDate('');
+    } catch (err: any) {
+      setActionError(err.response?.data?.detail || 'Failed to create project.');
     }
   };
 
   const handleAddNote = async (projectId: string) => {
     if (!noteText.trim()) return;
+    setActionError(null);
     try {
-      await api.post(`/projects/${projectId}/notes`, { note: noteText });
+      const res = await api.post(`/projects/${projectId}/notes`, {
+        title: 'Workspace Note',
+        content: noteText.trim(),
+        tags: [],
+      });
       setProjects((prev) =>
-        prev.map((p) => (p.id === projectId ? { ...p, notes: [...p.notes, noteText] } : p))
+        prev.map((p) => (p.id === projectId ? { ...p, notes: res.data.notes } : p))
       );
-    } catch {
-      setProjects((prev) =>
-        prev.map((p) => (p.id === projectId ? { ...p, notes: [...p.notes, noteText] } : p))
-      );
+      setNoteText('');
+      setActiveProjectNoteModal(null);
+    } catch (err: any) {
+      setActionError(err.response?.data?.detail || 'Failed to save project note.');
     }
-    setNoteText('');
-    setActiveProjectNoteModal(null);
   };
 
   const handleAddDecision = async (projectId: string) => {
     if (!decisionText.trim()) return;
+    setActionError(null);
     const newDec = {
-      decision: decisionText,
-      rationale: decisionRationale,
-      date: new Date().toISOString().split('T')[0],
+      decision: decisionText.trim(),
+      rationale: decisionRationale.trim() || 'Recorded in workspace.',
     };
     try {
-      await api.post(`/projects/${projectId}/decisions`, newDec);
+      const res = await api.post(`/projects/${projectId}/decisions`, newDec);
       setProjects((prev) =>
-        prev.map((p) => (p.id === projectId ? { ...p, decisions: [...p.decisions, newDec] } : p))
+        prev.map((p) => (p.id === projectId ? { ...p, decisions: res.data.decisions } : p))
       );
-    } catch {
-      setProjects((prev) =>
-        prev.map((p) => (p.id === projectId ? { ...p, decisions: [...p.decisions, newDec] } : p))
-      );
+      setDecisionText('');
+      setDecisionRationale('');
+      setActiveProjectDecisionModal(null);
+    } catch (err: any) {
+      setActionError(err.response?.data?.detail || 'Failed to record project decision.');
     }
-    setDecisionText('');
-    setDecisionRationale('');
-    setActiveProjectDecisionModal(null);
   };
 
   return (
@@ -257,17 +226,44 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
               Dedicated work contexts for your initiatives, architectural decisions, and continuous notes.
             </p>
           </div>
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> New Project
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('assistant')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-950/60 hover:bg-purple-900/60 border border-purple-500/40 text-purple-200 text-xs font-semibold shadow-lg shadow-purple-950/40 transition cursor-pointer"
+              title="Start conversational zero-form project intake session"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-purple-400 animate-pulse" />
+              <span>Plan with AI (No Forms)</span>
+            </button>
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> New Project
+            </button>
+          </div>
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs">
+            {actionError}
+          </div>
+        )}
 
         {loadingProjects ? (
           <div className="p-8 text-center text-xs text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800 animate-pulse">
             Loading Knowledge Workspaces...
+          </div>
+        ) : projectsError ? (
+          <div className="p-6 text-center bg-rose-950/20 rounded-3xl border border-rose-500/30 space-y-2">
+            <div className="text-sm font-medium text-rose-300">{projectsError}</div>
+            <button
+              onClick={fetchProjects}
+              className="px-4 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-200 text-xs font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         ) : projects.length === 0 ? (
           <div className="p-8 text-center bg-slate-900/40 rounded-3xl border border-slate-800/80">
@@ -301,7 +297,16 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                       </span>
                     )}
                   </div>
-                  <h4 className="font-bold text-base text-white">{proj.name}</h4>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-base text-white">{proj.name}</h4>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab(`/projects/${proj.id}`)}
+                      className="text-[11px] text-indigo-400 hover:underline font-medium cursor-pointer shrink-0"
+                    >
+                      Open Workspace →
+                    </button>
+                  </div>
                   {proj.description && (
                     <p className="text-xs text-slate-300 mt-1 leading-relaxed">
                       {proj.description}
@@ -342,13 +347,13 @@ export const MyWorkspaceView: React.FC<MyWorkspaceViewProps> = ({
                         <StickyNote className="w-3.5 h-3.5" /> Project Notes
                       </div>
                       <div className="space-y-1">
-                        {proj.notes.map((note, idx) => (
+                        {proj.notes.map((note: any, idx: number) => (
                           <div
-                            key={idx}
+                            key={note?.id || idx}
                             className="p-2 rounded-xl bg-slate-950/50 border border-slate-800/50 text-xs text-slate-300 flex items-start gap-2"
                           >
                             <ChevronRight className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
-                            <span>{note}</span>
+                            <span>{typeof note === 'string' ? note : note?.content || note?.title || ''}</span>
                           </div>
                         ))}
                       </div>

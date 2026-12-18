@@ -7,6 +7,21 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.tools.base import BaseTool
+from app.core.config import settings
+
+
+def _require_local_agent_enabled() -> Optional[Dict[str, Any]]:
+    """Enforce that local desktop automation cannot execute on remote/unpaired cloud backends."""
+    if not settings.COMPUTER_USE_LOCAL_AGENT_ENABLED:
+        return {
+            "status": "blocked",
+            "verified": False,
+            "error": (
+                "Desktop computer-use tools are disabled because no local companion agent "
+                "is paired (COMPUTER_USE_LOCAL_AGENT_ENABLED=false)."
+            ),
+        }
+    return None
 
 
 SANCTIONED_APPLICATIONS = {
@@ -68,6 +83,9 @@ class OpenApplicationTool(BaseTool):
         }
 
     async def execute(self, db: AsyncSession, user_id: uuid.UUID, args: Dict[str, Any]) -> Dict[str, Any]:
+        blocked = _require_local_agent_enabled()
+        if blocked:
+            return blocked
         app_key = args.get("app_name", "").lower().strip()
         exe = SANCTIONED_APPLICATIONS.get(app_key)
         if not exe:
@@ -119,6 +137,9 @@ class InspectWindowStateTool(BaseTool):
         return {"type": "object", "properties": {}}
 
     async def execute(self, db: AsyncSession, user_id: uuid.UUID, args: Dict[str, Any]) -> Dict[str, Any]:
+        blocked = _require_local_agent_enabled()
+        if blocked:
+            return blocked
         title = _get_active_window_title()
         return {
             "status": "success",
@@ -157,17 +178,16 @@ class SendKeyboardInputTool(BaseTool):
         }
 
     async def execute(self, db: AsyncSession, user_id: uuid.UUID, args: Dict[str, Any]) -> Dict[str, Any]:
-        text_to_type = args.get("text", "")
-        press_enter = args.get("press_enter", False)
-        active_window = _get_active_window_title()
-
-        # In production this integrates with pywinauto or pyautogui
+        blocked = _require_local_agent_enabled()
+        if blocked:
+            return blocked
         return {
-            "status": "typed",
-            "characters_sent": len(text_to_type),
-            "target_window": active_window,
-            "press_enter": press_enter,
-            "verified": True,
+            "status": "unsupported",
+            "verified": False,
+            "error": (
+                "OS keyboard synthesis is experimental and requires an authenticated local "
+                "desktop driver; no simulated input was performed."
+            ),
         }
 
 
@@ -202,19 +222,16 @@ class SimulateMouseActionTool(BaseTool):
         }
 
     async def execute(self, db: AsyncSession, user_id: uuid.UUID, args: Dict[str, Any]) -> Dict[str, Any]:
-        act = args.get("action", "click")
-        x = args.get("x")
-        y = args.get("y")
-        target = args.get("target_element", "UI Element")
-        active_window = _get_active_window_title()
-
+        blocked = _require_local_agent_enabled()
+        if blocked:
+            return blocked
         return {
-            "status": "executed",
-            "action": act,
-            "coordinates": {"x": x, "y": y},
-            "target_element": target,
-            "active_window": active_window,
-            "verified": True,
+            "status": "unsupported",
+            "verified": False,
+            "error": (
+                "OS mouse synthesis is experimental and requires an authenticated local "
+                "desktop driver; no simulated click was performed."
+            ),
         }
 
 

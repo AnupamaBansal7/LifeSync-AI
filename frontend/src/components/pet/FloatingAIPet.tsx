@@ -16,13 +16,19 @@ import {
   ShieldCheck,
   Sparkles,
   User as UserIcon,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 import { api } from '../../lib/api';
-import type { ActionApproval, AICoreStatus, ExecutionStep, User } from '../../types';
+import type { ActionApproval, AgentTraceItem, AICoreStatus, ClarificationCardData, DashboardSummary, ExecutionStep, TransactionPlan, User } from '../../types';
 import type { NavTab } from '../layout/Sidebar';
+import { ShadowDiffCard } from '../executions/ShadowDiffCard';
+import { ClarificationCard } from '../chat/ClarificationCard';
+import { AgentCollaborationStrip } from '../chat/AgentCollaborationStrip';
+import { useSyncVoiceLoop } from '../../hooks/useSyncVoiceLoop';
 
 interface PetMessage {
   id: string;
@@ -32,6 +38,11 @@ interface PetMessage {
   latency?: number;
   steps?: ExecutionStep[];
   approvals?: ActionApproval[];
+  plan?: TransactionPlan;
+  card?: ClarificationCardData;
+  agent_trace?: AgentTraceItem[];
+  spoken_reply?: string;
+  quick_suggestions?: string[];
   timestamp: Date;
   hasScreen?: boolean;
 }
@@ -46,6 +57,7 @@ interface FloatingAIPetProps {
   onDecideApproval?: (id: string, decision: 'approved' | 'rejected') => Promise<void>;
   aiCoreStatus?: AICoreStatus;
   onStatusChange?: (status: AICoreStatus) => void;
+  summary?: DashboardSummary | null;
 }
 
 // Markdown Formatter for Assistant Outputs
@@ -145,6 +157,7 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
   onDecideApproval,
   aiCoreStatus: _aiCoreStatus = 'idle',
   onStatusChange,
+  summary,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -154,9 +167,31 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
   const [messages, setMessages] = useState<PetMessage[]>([]);
   const [activeSpecialist, setActiveSpecialist] = useState<string>('LifeSync AI Orchestrator');
 
-  // Voice Recognition
-  const [isListening, setIsListening] = useState(false);
-  const recognitionRef = useRef<any>(null);
+  const [voiceReadbackEnabled, setVoiceReadbackEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('lifesync_voice_readback') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  // Hands-free Voice Loop & Speech
+  const {
+    handsFreeEnabled,
+    toggleHandsFree,
+    isListening,
+    isSupported: isVoiceSupported,
+    startListening,
+    stopListening,
+    speakText,
+    cancelSpeaking,
+  } = useSyncVoiceLoop({
+    onSendMessage: async (text) => {
+      await handleSend(text);
+    },
+  });
+
+  const [activeIntakeSessionId, setActiveIntakeSessionId] = useState<string | null>(null);
 
   // Screen Sharing
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -172,7 +207,37 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
     }
   }, [messages, isOpen]);
 
-  // Initial welcome message
+  // Proactive greeting on mount (once per session)
+  useEffect(() => {
+    const fetchGreeting = async () => {
+      if (!user) return;
+      const alreadyShown = sessionStorage.getItem('lifesync_greeting_shown');
+      if (alreadyShown) return;
+
+      try {
+        const res = await api.get('/agents/greeting');
+        sessionStorage.setItem('lifesync_greeting_shown', 'true');
+        const greetingData = res.data;
+        const greetingMsg: PetMessage = {
+          id: `greeting-${Date.now()}`,
+          sender: 'assistant',
+          content: greetingData.greeting_text,
+          quick_suggestions: greetingData.quick_suggestions || [],
+          timestamp: new Date(),
+        };
+        setMessages((prev) => [greetingMsg, ...prev]);
+        if (voiceReadbackEnabled || handsFreeEnabled) {
+          speakText(greetingData.greeting_text);
+        }
+      } catch (err) {
+        console.warn('Could not fetch proactive greeting:', err);
+      }
+    };
+
+    fetchGreeting();
+  }, [user, voiceReadbackEnabled, handsFreeEnabled, speakText]);
+
+  // Fallback initial welcome message if no greeting fetched yet
   useEffect(() => {
     if (messages.length === 0 && user) {
       const firstName = user.full_name?.split(' ')[0] || 'there';
@@ -180,57 +245,24 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
         {
           id: 'welcome-msg',
           sender: 'assistant',
-          content: `Hello ${firstName}! I am **Sync**, your floating AI companion.\n\nI operate across your entire workspace in **${activeRole.toUpperCase()}** mode. You can tell me to:\n• *"Plan my day"* or *"Schedule 2 hours for DSA tomorrow"*\n• *"Create a to-do list for tomorrow: Project docs, DBMS study, and revision"*\n• *"Send an email to my professor regarding assignment extension"*\n• *"Analyze my shared screen"* by clicking the monitor icon below.`,
+          content: `Hello ${firstName}! I am **Sync**, your floating AI companion.\n\nI operate across your entire workspace in **${activeRole.toUpperCase()}** mode. You can tell me to:\n• *"Plan my day"* or *"Schedule 2 hours for DSA tomorrow"*\n• *"Help me set a goal to master distributed systems"*\n• *"Create a to-do list for tomorrow: Project docs, DBMS study, and revision"*\n• *"Send an email to my professor regarding assignment extension"*\n• *"Analyze my shared screen"* by clicking the monitor icon below.`,
           timestamp: new Date(),
         },
       ]);
     }
-  }, [user, activeRole]);
-
-  // Setup Web Speech API
-  useEffect(() => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const rec = new SpeechRecognition();
-      rec.continuous = false;
-      rec.interimResults = false;
-      rec.lang = 'en-US';
-
-      rec.onresult = (e: any) => {
-        const transcript = e.results[0][0].transcript;
-        setInput(transcript);
-        setIsListening(false);
-      };
-
-      rec.onerror = () => {
-        setIsListening(false);
-      };
-
-      rec.onend = () => {
-        setIsListening(false);
-      };
-
-      recognitionRef.current = rec;
-    }
-  }, []);
+  }, [user, activeRole, messages.length]);
 
   const toggleListening = () => {
-    if (!recognitionRef.current) {
+    if (!isVoiceSupported) {
       alert('Speech recognition is not supported in this browser. Please try Google Chrome or Edge.');
       return;
     }
-
     if (isListening) {
-      recognitionRef.current.stop();
-      setIsListening(false);
+      stopListening();
+      onStatusChange?.('idle');
     } else {
-      setIsListening(true);
-      try {
-        recognitionRef.current.start();
-      } catch {
-        setIsListening(false);
-      }
+      startListening();
+      onStatusChange?.('listening');
     }
   };
 
@@ -354,9 +386,22 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
         latency: res.data.latency_ms,
         steps: res.data.steps,
         approvals: res.data.pending_approvals,
+        plan: res.data.transaction_plan,
+        card: res.data.clarification_card,
+        agent_trace: res.data.agent_trace,
+        spoken_reply: res.data.spoken_reply,
         timestamp: new Date(),
       };
       setMessages((prev) => [...prev, assistantMsg]);
+
+      if (res.data.clarification_card) {
+        setActiveIntakeSessionId(res.data.clarification_card.session_id);
+      }
+
+      const textToSpeak = res.data.spoken_reply || res.data.reply;
+      if ((voiceReadbackEnabled || handsFreeEnabled) && textToSpeak) {
+        speakText(textToSpeak);
+      }
 
       // Refresh parent app view data (tasks, habits, calendar, etc.)
       if (onRefreshData) {
@@ -376,6 +421,63 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
       ]);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleClarificationResponse = async (
+    selectedOptions: string[],
+    customText?: string,
+    skipAndGenerate: boolean = false
+  ) => {
+    if (activeIntakeSessionId) {
+      setBusy(true);
+      onStatusChange?.('thinking');
+      try {
+        const res = await api.post(`/intake/${activeIntakeSessionId}/respond`, {
+          selected_options: selectedOptions,
+          custom_text: customText,
+          skip_and_generate: skipAndGenerate,
+          role_context: activeRole,
+        });
+
+        if (res.data.clarification_card) {
+          const cardMsg: PetMessage = {
+            id: `card-${Date.now()}`,
+            sender: 'assistant',
+            content: res.data.reply || '',
+            card: res.data.clarification_card,
+            timestamp: new Date(),
+          };
+          setMessages((prev) => [...prev, cardMsg]);
+          if (voiceReadbackEnabled) {
+            speakText(res.data.reply || res.data.clarification_card.question);
+          }
+        } else if (res.data.transaction_plan) {
+          const planMsg: PetMessage = {
+            id: `plan-${Date.now()}`,
+            sender: 'assistant',
+            content: res.data.reply || 'Blueprint plan compiled and simulated:',
+            plan: res.data.transaction_plan,
+            timestamp: new Date(),
+          };
+          setMessages((prev) => [...prev, planMsg]);
+          setActiveIntakeSessionId(null);
+          if (voiceReadbackEnabled) {
+            speakText('Your blueprint plan has been simulated. You can review the diff and apply or reject it.');
+          }
+        }
+        if (onRefreshData) {
+          await onRefreshData();
+        }
+      } catch (err: any) {
+        console.error('Intake respond error:', err);
+      } finally {
+        setBusy(false);
+        onStatusChange?.('idle');
+      }
+    } else {
+      const text = customText || selectedOptions.join(', ');
+      await handleSend(text);
     }
   };
 
@@ -528,6 +630,32 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
                     Screen Shared
                   </span>
                 )}
+                {/* Hands-Free Voice Mode Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleHandsFree}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition ${
+                    handsFreeEnabled
+                      ? 'bg-purple-600/30 text-purple-300 border border-purple-500/50 shadow-sm shadow-purple-500/20'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-slate-800'
+                  }`}
+                  title={handsFreeEnabled ? 'Hands-Free Voice Active (click to disable)' : 'Enable Hands-Free Voice Mode'}
+                >
+                  <Mic className={`w-3 h-3 ${handsFreeEnabled ? 'text-purple-400 animate-pulse' : ''}`} />
+                  <span>Hands-Free</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceReadbackEnabled(!voiceReadbackEnabled)}
+                  className={`p-1.5 rounded-lg transition ${
+                    voiceReadbackEnabled
+                      ? 'text-purple-300 bg-purple-900/40 border border-purple-500/40 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                  }`}
+                  title={voiceReadbackEnabled ? 'Voice readback active (click to mute)' : 'Enable voice readback'}
+                >
+                  {voiceReadbackEnabled ? <Volume2 className="w-3.5 h-3.5 text-purple-400" /> : <VolumeX className="w-3.5 h-3.5" />}
+                </button>
                 <button
                   onClick={() => setIsExpanded(!isExpanded)}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition"
@@ -557,6 +685,31 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
                   className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-semibold hover:bg-rose-500/30 transition"
                 >
                   Stop Sharing
+                </button>
+              </div>
+            )}
+
+            {/* Proactive Suggestion Banner */}
+            {summary && ((summary.metrics?.overdue_tasks ?? 0) > 0 || (summary.email_intelligence?.unread_count ?? 0) > 0) && (
+              <div className="px-3.5 py-2 bg-gradient-to-r from-amber-950/40 via-indigo-950/40 to-slate-950/60 border-b border-amber-500/30 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2 truncate pr-2">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-pulse" />
+                  <span className="text-[11px] text-amber-200 truncate">
+                    {(summary.metrics?.overdue_tasks ?? 0) > 0
+                      ? `${summary.metrics.overdue_tasks} overdue tasks & ${summary.email_intelligence?.unread_count || 0} unread emails need review`
+                      : `${summary.email_intelligence?.unread_count || 0} unread emails waiting in inbox`}
+                  </span>
+                </div>
+                <button
+                  onClick={() =>
+                    handleSend(
+                      'Sync, help me address my priority items: create an actionable schedule for my overdue tasks and unread messages.'
+                    )
+                  }
+                  disabled={busy}
+                  className="shrink-0 px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold text-[10px] border border-amber-500/40 transition cursor-pointer"
+                >
+                  Draft Plan
                 </button>
               </div>
             )}
@@ -592,7 +745,29 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-3">
+                        {/* Agent Collaboration Trace Strip */}
+                        {msg.agent_trace && msg.agent_trace.length > 0 && (
+                          <AgentCollaborationStrip trace={msg.agent_trace} />
+                        )}
+
                         <MarkdownContent content={msg.content} />
+
+                        {/* Proactive Quick Suggestion Chips */}
+                        {msg.quick_suggestions && msg.quick_suggestions.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {msg.quick_suggestions.map((sug, sIdx) => (
+                              <button
+                                key={sIdx}
+                                onClick={() => handleSend(sug)}
+                                disabled={busy}
+                                className="px-2.5 py-1 rounded-full bg-purple-900/40 hover:bg-purple-800/60 text-purple-200 border border-purple-500/30 text-[10px] font-medium transition cursor-pointer flex items-center gap-1 shadow-sm"
+                              >
+                                <Sparkles className="w-2.5 h-2.5 text-purple-400" />
+                                {sug}
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         {/* Transparent Step Logs */}
                         {msg.steps && msg.steps.length > 0 && (
@@ -654,6 +829,28 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
                                 )}
                               </div>
                             ))}
+                          </div>
+                        )}
+
+                        {/* Shadow Execution Plan & Reversible Diff Card */}
+                        {msg.plan && (
+                          <div className="pt-2">
+                            <ShadowDiffCard
+                              plan={msg.plan}
+                              onRefreshData={onRefreshData}
+                              compact
+                            />
+                          </div>
+                        )}
+
+                        {/* Conversational Zero-Form Intake Card */}
+                        {msg.card && (
+                          <div className="pt-2">
+                            <ClarificationCard
+                              card={msg.card}
+                              onRespond={(opts, custom, skip) => handleClarificationResponse(opts, custom, skip)}
+                              onSpeakQuestion={(text) => speakText(text)}
+                            />
                           </div>
                         )}
                       </div>
@@ -730,7 +927,10 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
                 <input
                   type="text"
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(e) => {
+                    cancelSpeaking();
+                    setInput(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
@@ -738,7 +938,9 @@ export const FloatingAIPet: React.FC<FloatingAIPetProps> = ({
                     }
                   }}
                   placeholder={
-                    isListening
+                    handsFreeEnabled
+                      ? 'Hands-Free active: Speak or type anytime...'
+                      : isListening
                       ? 'Listening to your voice...'
                       : isScreenSharing
                       ? 'Ask about what is on your screen...'

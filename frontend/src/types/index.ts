@@ -41,6 +41,7 @@ export interface UserPreference {
   theme: 'dark' | 'light';
   reduced_motion: boolean;
   ai_auto_approve_low_risk: boolean;
+  memory_enabled?: boolean;
   training_data_opt_in: boolean;
   notification_settings: Record<string, boolean>;
 }
@@ -121,6 +122,12 @@ export interface Habit {
   longest_streak: number;
   is_active: boolean;
   completed_today?: boolean;
+  recent_history?: Array<{
+    date: string;
+    day: string;
+    completed: boolean;
+    is_today: boolean;
+  }>;
 }
 
 export interface CalendarEvent {
@@ -207,10 +214,14 @@ export interface AutomationRule {
   name: string;
   trigger_type: 'schedule' | 'task_overdue' | 'habit_missed' | 'deadline_approaching';
   trigger_config: Record<string, any>;
-  action_type: 'notify' | 'generate_plan' | 'reschedule_suggest' | 'daily_review';
+  conditions?: Record<string, any>;
+  action_type: 'notify' | 'generate_plan' | 'reschedule_suggest' | 'daily_review' | 'create_task';
   action_config: Record<string, any>;
+  autonomy_level?: number;
   requires_approval: boolean;
   is_active: boolean;
+  next_run_at?: string;
+  retry_count?: number;
   last_triggered_at?: string;
   created_at: string;
 }
@@ -227,9 +238,38 @@ export interface Notification {
 
 export interface DashboardSummary {
   greeting: string;
+  user_name?: string;
+  local_date_label?: string;
   current_time_iso: string;
+  user_timezone?: string;
   active_role: string;
   productivity_score: number;
+  productivity_breakdown?: {
+    has_data: boolean;
+    task_completion_points: number;
+    habit_consistency_points: number;
+    overdue_penalty_points: number;
+    formula_note: string;
+  };
+  workload_capacity?: {
+    workday_minutes: number;
+    work_hours_start: string;
+    work_hours_end: string;
+    scheduled_event_minutes: number;
+    estimated_task_minutes: number;
+    remaining_capacity_minutes: number;
+    utilization_percent: number;
+    is_overcommitted: boolean;
+    overcommitment_minutes: number;
+  };
+  daily_briefing?: {
+    date_iso: string;
+    local_date_label: string;
+    summary: string;
+    highlights: string[];
+    recommendations: string[];
+    source: 'persisted_plan' | 'live_synthesis' | string;
+  };
   metrics: {
     total_tasks: number;
     completed_tasks: number;
@@ -241,6 +281,7 @@ export interface DashboardSummary {
     upcoming_events_count: number;
     pending_approvals_count: number;
     unread_notifications_count: number;
+    unread_emails_count?: number;
   };
   today_priorities: Array<{
     id: string;
@@ -249,6 +290,23 @@ export interface DashboardSummary {
     status: string;
     due_date?: string;
     estimated_minutes: number;
+    role_context: string;
+    goal_id?: string | null;
+    goal_title?: string | null;
+    is_blocked?: boolean;
+    priority_score?: number;
+    priority_reasons?: string[];
+  }>;
+  timeline_items?: Array<{
+    id: string;
+    item_type: 'event' | 'plan_block' | string;
+    title: string;
+    event_type: string;
+    start_time: string;
+    end_time: string;
+    is_locked: boolean;
+    editable: boolean;
+    has_conflict: boolean;
     role_context: string;
   }>;
   upcoming_events: Array<{
@@ -266,9 +324,41 @@ export interface DashboardSummary {
     title: string;
     progress_percent: number;
     horizon: string;
+    target_date?: string | null;
     milestones_count: number;
     completed_milestones: number;
   }>;
+  attention_items?: Array<{
+    kind: string;
+    entity_id: string;
+    title: string;
+    reason: string;
+    urgency: 'low' | 'medium' | 'high' | 'urgent' | string;
+    progress_percent?: number;
+    route: string;
+  }>;
+  action_center?: {
+    pending_transaction_plans: Array<{
+      id: string;
+      intent_summary: string;
+      status: string;
+      steps_count: number;
+      created_at: string;
+    }>;
+    pending_approvals: Array<{
+      id: string;
+      agent_name: string;
+      tool_name: string;
+      action_summary: string;
+      created_at: string;
+    }>;
+    failed_workflows: Array<{
+      id: string;
+      name: string;
+      error_message: string;
+      created_at: string;
+    }>;
+  };
   daily_plan: {
     summary: string;
     blocks: Array<{
@@ -278,6 +368,49 @@ export interface DashboardSummary {
     }>;
   };
   role_highlights: Record<string, any>;
+  email_intelligence?: {
+    unread_count: number;
+    important_count: number;
+    unread_important_messages: Array<{
+      id: string;
+      sender: string;
+      sender_name?: string;
+      subject: string;
+      date: string;
+      snippet: string;
+    }>;
+    emails_needing_reply: Array<{
+      id: string;
+      sender: string;
+      subject: string;
+      snippet: string;
+    }>;
+    extracted_deadlines: Array<{
+      subject: string;
+      deadline: string;
+      sender: string;
+      urgency: string;
+    }>;
+    connected_provider?: string;
+    account_email?: string;
+  };
+  agent_activity?: Array<{
+    id: string;
+    agent_name: string;
+    status: string;
+    assignment: string;
+    started_at: string;
+    completed_at?: string;
+    result_summary: string;
+  }>;
+  proactive_insights?: Array<{
+    type: 'deadline' | 'workload' | 'email' | 'habit' | 'calendar';
+    urgency: 'low' | 'medium' | 'high' | 'urgent';
+    title: string;
+    description: string;
+    action_text?: string;
+    tab?: string;
+  }>;
   recent_notifications: Array<{
     id: string;
     title: string;
@@ -288,13 +421,41 @@ export interface DashboardSummary {
 }
 
 export type AICoreStatus =
+  | 'initializing'
   | 'idle'
+  | 'listening'
   | 'thinking'
+  | 'planning'
   | 'processing'
   | 'executing'
   | 'awaiting_approval'
   | 'completed'
   | 'error';
+
+export interface EmailAttachment {
+  name: string;
+  size: string;
+  type: string;
+}
+
+export interface EmailMessage {
+  id: string;
+  thread_id?: string;
+  sender: string;
+  sender_name?: string;
+  recipient: string;
+  subject: string;
+  snippet: string;
+  body?: string;
+  date: string;
+  is_read: boolean;
+  is_starred: boolean;
+  folder: 'inbox' | 'important' | 'unread' | 'sent' | 'drafts' | 'archived';
+  labels: string[];
+  has_attachments: boolean;
+  attachments?: EmailAttachment[];
+  source_provider: 'google' | 'microsoft' | 'simulation';
+}
 
 export interface Project {
   id: string;
@@ -309,3 +470,122 @@ export interface Project {
   created_at?: string;
   updated_at?: string;
 }
+
+export interface TransactionStep {
+  id: string;
+  plan_id: string;
+  step_order: number;
+  tool_name: string;
+  reversibility: 'REVERSIBLE' | 'DELAYED_UNDO' | 'IRREVERSIBLE';
+  risk_level: 'LOW' | 'MEDIUM' | 'HIGH';
+  params: Record<string, any>;
+  before_state: Record<string, any>;
+  after_state: Record<string, any>;
+  approved: boolean;
+  status: 'pending' | 'executing' | 'verified' | 'failed' | 'rolled_back' | 'skipped';
+  verification_result?: Record<string, any>;
+  error_message?: string;
+  executed_at?: string;
+}
+
+export interface TransactionPlan {
+  id: string;
+  user_id: string;
+  intent_summary: string;
+  status:
+    | 'SIMULATED'
+    | 'AWAITING_APPROVAL'
+    | 'EXECUTING'
+    | 'VERIFIED'
+    | 'PARTIALLY_FAILED'
+    | 'ROLLED_BACK'
+    | 'CANCELLED';
+  overall_risk: 'LOW' | 'MEDIUM' | 'HIGH';
+  is_fully_reversible: boolean;
+  can_rollback: boolean;
+  created_at: string;
+  executed_at?: string;
+  rolled_back_at?: string;
+  steps: TransactionStep[];
+}
+
+export interface ClarificationOption {
+  id: string;
+  label: string;
+  description?: string;
+  value: string;
+}
+
+export interface ClarificationCardData {
+  session_id: string;
+  step: number;
+  estimated_total_steps: number;
+  domain: string;
+  question: string;
+  selection_mode: 'single' | 'multi';
+  options: ClarificationOption[];
+  allow_custom_input: boolean;
+  can_skip_and_generate: boolean;
+}
+
+export interface AgentTraceItem {
+  agent: string;
+  status: string;
+  detail?: string;
+}
+
+export interface AgentGreetingResponse {
+  greeting_text: string;
+  user_name: string;
+  pending_tasks_count: number;
+  next_event?: string | null;
+  quick_suggestions: string[];
+}
+
+export type InboxEntityType =
+  | 'task'
+  | 'goal'
+  | 'project'
+  | 'habit'
+  | 'calendar_event'
+  | 'knowledge'
+  | 'reminder'
+  | 'note';
+
+export interface InboxItem {
+  id: string;
+  raw_content: string;
+  source: string;
+  attachments: Array<Record<string, any>>;
+  status:
+    | 'unprocessed'
+    | 'processing'
+    | 'needs_clarification'
+    | 'ready_for_review'
+    | 'converted'
+    | 'archived'
+    | 'failed';
+  proposed_entity_type?: InboxEntityType | null;
+  extracted_payload: {
+    proposed_entity_type?: InboxEntityType;
+    title?: string;
+    description?: string | null;
+    deadline_iso?: string | null;
+    estimated_minutes?: number | null;
+    project_id?: string | null;
+    goal_id?: string | null;
+    role_context?: string;
+    priority?: 'low' | 'medium' | 'high' | 'urgent';
+    confidence?: number;
+    ambiguities?: string[];
+    classified_by?: string;
+  };
+  converted_entity_type?: InboxEntityType | null;
+  converted_entity_id?: string | null;
+  processing_history: Array<Record<string, any>>;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+
