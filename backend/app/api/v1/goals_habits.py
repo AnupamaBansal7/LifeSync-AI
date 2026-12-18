@@ -30,11 +30,11 @@ router = APIRouter(tags=["Goals & Habits"])
 
 
 def _user_today(user: User) -> date:
+    from app.core.timezones import user_local_now
+
     tz_name = user.preferences.timezone if user.preferences and user.preferences.timezone else "UTC"
-    try:
-        return datetime.now(ZoneInfo(tz_name)).date()
-    except Exception:
-        return datetime.now(timezone.utc).date()
+    now_local, _, _ = user_local_now(tz_name)
+    return now_local.date()
 
 
 def _serialize_habit(habit: Habit, logs: List[HabitLog], today_local: date) -> HabitOut:

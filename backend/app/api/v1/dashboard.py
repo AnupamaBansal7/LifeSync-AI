@@ -110,20 +110,14 @@ async def get_role_aware_dashboard(
     db: AsyncSession = Depends(get_db),
 ):
     # Timezone-aware local clock for today & greeting
-    try:
-        from zoneinfo import ZoneInfo
+    from app.core.timezones import user_local_now
 
-        user_tz_str = (
-            current_user.preferences.timezone
-            if current_user.preferences and current_user.preferences.timezone
-            else "UTC"
-        )
-        user_tz = ZoneInfo(user_tz_str)
-        user_now = datetime.now(user_tz)
-    except Exception:
-        user_tz = timezone.utc
-        user_now = datetime.now(timezone.utc)
-        user_tz_str = "UTC"
+    raw_tz = (
+        current_user.preferences.timezone
+        if current_user.preferences and current_user.preferences.timezone
+        else "UTC"
+    )
+    user_now, user_tz, user_tz_str = user_local_now(raw_tz)
 
     now = datetime.now(timezone.utc)
     today = user_now.date()

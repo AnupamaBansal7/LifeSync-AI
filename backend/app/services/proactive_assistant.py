@@ -13,12 +13,11 @@ from app.models.user import User
 
 
 def _user_local_now(user: User) -> tuple[datetime, str]:
+    from app.core.timezones import user_local_now
+
     tz_str = (user.preferences.timezone if user.preferences and user.preferences.timezone else "UTC")
-    try:
-        tz = ZoneInfo(tz_str)
-        return datetime.now(tz), tz_str
-    except Exception:
-        return datetime.now(timezone.utc), "UTC"
+    local_dt, _, label = user_local_now(tz_str)
+    return local_dt, label
 
 
 def _configured_work_minutes(user: User) -> int:

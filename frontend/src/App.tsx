@@ -748,6 +748,7 @@ const AuthenticatedShell: React.FC = () => {
                           onUpdatePreferences={async (prefPayload) => {
                             await api.patch('/users/preferences', prefPayload);
                             await reloadUser();
+                            await qc.invalidateQueries();
                           }}
                           theme={theme}
                           onToggleTheme={toggleTheme}

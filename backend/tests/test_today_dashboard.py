@@ -192,3 +192,34 @@ async def test_today_dashboard_empty_user_has_no_synthetic_activity():
         assert data["productivity_breakdown"]["has_data"] is False
     finally:
         await _cleanup_user(user.id)
+
+
+async def test_today_dashboard_preserves_configured_gmt_and_offset_timezones():
+    from app.core.timezones import resolve_user_timezone
+
+    tz_gmt, lbl_gmt = resolve_user_timezone("GMT")
+    assert lbl_gmt == "GMT"
+    tz_ist, lbl_ist = resolve_user_timezone("IST")
+    assert lbl_ist == "IST"
+    assert tz_ist is not None
+    tz_off, lbl_off = resolve_user_timezone("GMT+05:30")
+    assert lbl_off == "GMT+05:30"
+    assert tz_off.utcoffset(None) == timedelta(hours=5, minutes=30)
+
+    user, token = await _create_today_user(work_start="09:00", work_end="17:00")
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            upd = await client.patch(
+                "/api/v1/users/preferences",
+                json={"timezone": "GMT"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert upd.status_code == 200
+            res = await client.get(
+                "/api/v1/dashboard/summary?role_context=personal",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert res.status_code == 200
+            assert res.json()["user_timezone"] == "GMT"
+    finally:
+        await _cleanup_user(user.id)
