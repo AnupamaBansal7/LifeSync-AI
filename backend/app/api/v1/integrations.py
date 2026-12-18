@@ -495,6 +495,25 @@ async def connect_github_with_token(
     return result
 
 
+class GitHubUsernameRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=80)
+
+
+@router.post("/github/connect-username")
+async def connect_github_with_username(
+    payload: GitHubUsernameRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Connect a GitHub account via public handle for open issue & PR tracking (no token required)."""
+    result = await IntegrationsService.connect_github_public_username(db=db, user_id=current_user.id, username=payload.username)
+    if not result.get("success"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.get("error", "GitHub username lookup failed"))
+    await record_audit_event(db, action="integration.connected", resource_type="user_integration", user_id=current_user.id, resource_id="github")
+    await db.commit()
+    return result
+
+
 @router.post("/notion/auth-url")
 async def get_notion_auth_url(
     current_user: User = Depends(get_current_user),

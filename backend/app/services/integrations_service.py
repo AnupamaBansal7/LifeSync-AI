@@ -94,7 +94,13 @@ def _verify_gmail_imap_sync(email_addr: str, app_password: str) -> Tuple[bool, O
         conn.logout()
         return True, None
     except imaplib.IMAP4.error as exc:
-        return False, f"Gmail rejected email or App Password: {exc}"
+        msg = str(exc)
+        if "application-specific password required" in msg.lower() or "invalid credentials" in msg.lower():
+            return (
+                False,
+                "Google rejected your password. Google blocks regular Gmail passwords for IMAP/SMTP — generate a 16-character App Password at myaccount.google.com/apppasswords (requires 2-Step Verification).",
+            )
+        return False, f"Gmail IMAP login failed: {msg}"
     except Exception as exc:
         return False, f"Could not connect to Gmail IMAP: {exc}"
 
@@ -1947,6 +1953,43 @@ class IntegrationsService:
         return f"{GITHUB_AUTH_URL}?client_id={client_id}&redirect_uri={redirect_uri}&scope={scope_str}&state={state}"
 
     @staticmethod
+    async def connect_github_public_username(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        username: str,
+    ) -> Dict[str, Any]:
+        """Verify a GitHub username live via api.github.com/users/{username} for read-only public sync."""
+        clean_user = (username or "").strip().lstrip("@")
+        if not clean_user or "/" in clean_user or len(clean_user) > 80:
+            return {"success": False, "error": "Enter a valid GitHub username (without URLs or slashes)."}
+
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "LifeSync-AI/5.0"}
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                resp = await client.get(f"{GITHUB_API_BASE}/users/{clean_user}", headers=headers)
+                if resp.status_code != 200:
+                    return {"success": False, "error": f"GitHub user '@{clean_user}' not found (HTTP {resp.status_code})."}
+                profile = resp.json()
+                login = profile.get("login") or clean_user
+
+                integration = await IntegrationsService.get_or_create_integration(db, user_id, "github")
+                integration.status = "connected"
+                integration.account_email = f"@{login}"
+                integration.access_token = encrypt_secret(f"public:{login}")
+                integration.scopes = ["public_repo:read"]
+                integration.last_synced_at = datetime.now(timezone.utc)
+                await db.commit()
+                return {
+                    "success": True,
+                    "service": "github",
+                    "login": login,
+                    "mode": "public_username",
+                    "email": integration.account_email,
+                }
+        except Exception as exc:
+            return {"success": False, "error": f"Could not reach GitHub API: {exc}"}
+
+    @staticmethod
     async def connect_github_with_token(
         db: AsyncSession,
         user_id: uuid.UUID,
@@ -2044,23 +2087,34 @@ class IntegrationsService:
 
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.get(
-                    f"{GITHUB_API_BASE}/issues",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/vnd.github+json",
-                        "User-Agent": "LifeSync-AI/5.0",
-                    },
-                    params={"filter": "assigned", "state": "open", "per_page": 25},
-                )
-                if resp.status_code in (401, 403):
-                    rec.status = "error"
-                    await db.commit()
-                    return {"success": False, "error": "GitHub token expired or unauthorized. Please reconnect.", "synced": 0}
-                if resp.status_code != 200:
-                    return {"success": False, "error": f"GitHub API returned HTTP {resp.status_code}", "synced": 0}
+                if token.startswith("public:"):
+                    gh_login = token.split(":", 1)[1].strip()
+                    resp = await client.get(
+                        f"{GITHUB_API_BASE}/search/issues",
+                        headers={"Accept": "application/vnd.github+json", "User-Agent": "LifeSync-AI/5.0"},
+                        params={"q": f"involves:{gh_login} is:open", "per_page": 25},
+                    )
+                    if resp.status_code != 200:
+                        return {"success": False, "error": f"GitHub Search API returned HTTP {resp.status_code}", "synced": 0}
+                    issues = resp.json().get("items", []) if isinstance(resp.json(), dict) else []
+                else:
+                    resp = await client.get(
+                        f"{GITHUB_API_BASE}/issues",
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Accept": "application/vnd.github+json",
+                            "User-Agent": "LifeSync-AI/5.0",
+                        },
+                        params={"filter": "assigned", "state": "open", "per_page": 25},
+                    )
+                    if resp.status_code in (401, 403):
+                        rec.status = "error"
+                        await db.commit()
+                        return {"success": False, "error": "GitHub token expired or unauthorized. Please reconnect.", "synced": 0}
+                    if resp.status_code != 200:
+                        return {"success": False, "error": f"GitHub API returned HTTP {resp.status_code}", "synced": 0}
 
-                issues = resp.json() if isinstance(resp.json(), list) else []
+                    issues = resp.json() if isinstance(resp.json(), list) else []
                 existing_tasks = (
                     await db.execute(select(Task).where(Task.user_id == user_id, Task.created_by_agent == "GitHubSync"))
                 ).scalars().all()
@@ -2073,7 +2127,14 @@ class IntegrationsService:
                 inserted = 0
                 updated = 0
                 for issue in issues:
-                    repo_full = ((issue.get("repository") or {}).get("full_name") or "repo")
+                    repo_full = (
+                        ((issue.get("repository") or {}).get("full_name"))
+                        or (
+                            "/".join(str(issue.get("repository_url", "")).split("/")[-2:])
+                            if issue.get("repository_url")
+                            else "repo"
+                        )
+                    )
                     num = issue.get("number")
                     tag = f"gh:{repo_full}#{num}"
                     title = f"[{repo_full.split('/')[-1]} #{num}] {str(issue.get('title') or 'Issue')}"[:255]
@@ -2354,10 +2415,17 @@ class IntegrationsService:
                     resp = await client.get(f"{MICROSOFT_GRAPH_BASE}/me", headers={"Authorization": f"Bearer {valid_tok}"})
                     ok = resp.status_code == 200
                 elif service == "github":
-                    resp = await client.get(
-                        f"{GITHUB_API_BASE}/user",
-                        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "LifeSync-AI/5.0"},
-                    )
+                    if token.startswith("public:"):
+                        gh_login = token.split(":", 1)[1].strip()
+                        resp = await client.get(
+                            f"{GITHUB_API_BASE}/users/{gh_login}",
+                            headers={"Accept": "application/vnd.github+json", "User-Agent": "LifeSync-AI/5.0"},
+                        )
+                    else:
+                        resp = await client.get(
+                            f"{GITHUB_API_BASE}/user",
+                            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "LifeSync-AI/5.0"},
+                        )
                     ok = resp.status_code == 200
                 elif service == "notion":
                     resp = await client.get(

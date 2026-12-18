@@ -47,6 +47,9 @@ export const IntegrationsView: React.FC = () => {
   const [connectModalService, setConnectModalService] = useState<IntegrationRecord | null>(null);
   const [accessTokenInput, setAccessTokenInput] = useState('');
   const [oauthSetupModal, setOauthSetupModal] = useState<IntegrationRecord | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [githubConnectTab, setGithubConnectTab] = useState<'username' | 'token'>('username');
+  const [githubUsernameInput, setGithubUsernameInput] = useState('');
   const [googleConnectTab, setGoogleConnectTab] = useState<'app_password' | 'oauth'>('app_password');
   const [gmailEmail, setGmailEmail] = useState('');
   const [gmailAppPassword, setGmailAppPassword] = useState('');
@@ -116,6 +119,7 @@ export const IntegrationsView: React.FC = () => {
     if (!item) return;
 
     if (service === 'ollama' || service === 'openai_compatible') {
+      setModalError(null);
       if (service === 'ollama') {
         setAiProviderType('ollama_local');
         setAiBaseUrl('http://localhost:11434/v1');
@@ -142,9 +146,12 @@ export const IntegrationsView: React.FC = () => {
         showNotice(`No authorization URL returned for ${item.name}.`, 'error');
       } catch (err: any) {
         if (item.supports_token_connect) {
+          setModalError(null);
           setAccessTokenInput('');
+          setGithubUsernameInput('');
           setConnectModalService(item);
         } else {
+          setModalError(null);
           setGoogleConnectTab(service === 'google' ? 'app_password' : 'oauth');
           setOauthClientId('');
           setOauthClientSecret('');
@@ -157,16 +164,20 @@ export const IntegrationsView: React.FC = () => {
     }
 
     if (item.supports_token_connect) {
+      setModalError(null);
       setAccessTokenInput('');
+      setGithubUsernameInput('');
       setConnectModalService(item);
     } else {
+      setModalError(null);
       setOauthSetupModal(item);
     }
   };
 
   const handleConnectGoogleAppPassword = async () => {
+    setModalError(null);
     if (!gmailEmail.trim() || !gmailAppPassword.trim()) {
-      showNotice('Enter both your Gmail address and 16-character Google App Password.', 'error');
+      setModalError('Enter both your Gmail address and 16-character Google App Password (Google permanently disables regular account passwords for IMAP/SMTP).');
       return;
     }
     try {
@@ -182,7 +193,7 @@ export const IntegrationsView: React.FC = () => {
       setGmailAppPassword('');
       await fetchIntegrations();
     } catch (err: any) {
-      showNotice(err.response?.data?.detail || 'Gmail App Password verification failed.', 'error');
+      setModalError(err.response?.data?.detail || 'Gmail App Password verification failed.');
     } finally {
       setConnectingService(null);
     }
@@ -190,8 +201,9 @@ export const IntegrationsView: React.FC = () => {
 
   const handleSaveAndLaunchOAuth = async () => {
     if (!oauthSetupModal) return;
+    setModalError(null);
     if (!oauthClientId.trim() || !oauthClientSecret.trim()) {
-      showNotice('Enter both Client ID and Client Secret.', 'error');
+      setModalError('Enter both OAuth Client ID and Client Secret.');
       return;
     }
     try {
@@ -206,12 +218,13 @@ export const IntegrationsView: React.FC = () => {
         window.location.assign(res.data.auth_url);
       }
     } catch (err: any) {
-      showNotice(err.response?.data?.detail || 'Failed to save OAuth configuration.', 'error');
+      setModalError(err.response?.data?.detail || 'Failed to save OAuth configuration.');
       setConnectingService(null);
     }
   };
 
   const handleConfigureAIProvider = async () => {
+    setModalError(null);
     try {
       setConnectingService(aiProviderType === 'ollama_local' ? 'ollama' : 'openai_compatible');
       await api.post('/integrations/ai-provider/configure', {
@@ -225,7 +238,7 @@ export const IntegrationsView: React.FC = () => {
       setAiConfigModal(false);
       await fetchIntegrations();
     } catch (err: any) {
-      showNotice(err.response?.data?.detail || 'AI provider check failed.', 'error');
+      setModalError(err.response?.data?.detail || 'AI provider verification failed.');
     } finally {
       setConnectingService(null);
     }
@@ -233,9 +246,33 @@ export const IntegrationsView: React.FC = () => {
 
   const handleExecuteTokenConnect = async () => {
     if (!connectModalService) return;
+    setModalError(null);
+
+    if (connectModalService.service === 'github' && githubConnectTab === 'username') {
+      const uname = githubUsernameInput.trim().replace(/^@/, '');
+      if (!uname) {
+        setModalError('Enter your GitHub username (e.g. octocat).');
+        return;
+      }
+      try {
+        setConnectingService('github');
+        await api.post('/integrations/github/connect-username', { username: uname });
+        confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
+        showNotice(`Connected public GitHub profile @${uname}!`, 'success');
+        setConnectModalService(null);
+        setGithubUsernameInput('');
+        await fetchIntegrations();
+      } catch (err: any) {
+        setModalError(err.response?.data?.detail || 'Could not find that GitHub username.');
+      } finally {
+        setConnectingService(null);
+      }
+      return;
+    }
+
     const trimmed = accessTokenInput.trim();
     if (trimmed.length < 10) {
-      showNotice('Please enter a valid API token or secret.', 'error');
+      setModalError('Please enter a valid API token or secret.');
       return;
     }
     try {
@@ -249,7 +286,7 @@ export const IntegrationsView: React.FC = () => {
       setAccessTokenInput('');
       await fetchIntegrations();
     } catch (err: any) {
-      showNotice(err.response?.data?.detail || `Failed to verify ${connectModalService.name} token.`, 'error');
+      setModalError(err.response?.data?.detail || `Failed to verify ${connectModalService.name} token.`);
     } finally {
       setConnectingService(null);
     }
@@ -534,29 +571,75 @@ export const IntegrationsView: React.FC = () => {
               {connectModalService.description}
             </p>
 
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                {connectModalService.service === 'github'
-                  ? 'GitHub Personal Access Token'
-                  : 'Notion Internal Integration Secret'}
-              </label>
-              <input
-                type="password"
-                value={accessTokenInput}
-                onChange={(e) => setAccessTokenInput(e.target.value)}
-                placeholder={
-                  connectModalService.service === 'github'
-                    ? 'ghp_... or github_pat_...'
-                    : 'ntn_... or secret_...'
-                }
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
-              />
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {connectModalService.service === 'github'
-                  ? 'Create a token in GitHub Settings → Developer settings → Personal access tokens (scopes: read:user, repo).'
-                  : 'Create an internal integration at notion.so/my-integrations, copy the secret, and share target pages with that integration.'}
-              </p>
-            </div>
+            {connectModalService.service === 'github' && (
+              <div className="flex gap-2 p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                <button
+                  onClick={() => { setGithubConnectTab('username'); setModalError(null); }}
+                  className={`flex-1 py-1.5 rounded-lg font-semibold transition ${
+                    githubConnectTab === 'username' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  GitHub Username (Public)
+                </button>
+                <button
+                  onClick={() => { setGithubConnectTab('token'); setModalError(null); }}
+                  className={`flex-1 py-1.5 rounded-lg font-semibold transition ${
+                    githubConnectTab === 'token' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Personal Access Token
+                </button>
+              </div>
+            )}
+
+            {connectModalService.service === 'github' && githubConnectTab === 'username' ? (
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  GitHub Username (No Password Needed)
+                </label>
+                <input
+                  type="text"
+                  value={githubUsernameInput}
+                  onChange={(e) => { setGithubUsernameInput(e.target.value); setModalError(null); }}
+                  placeholder="e.g. AnupamaBansal7"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
+                />
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  GitHub retired password logins for APIs; use your username for public issue/PR sync, or switch to Personal Access Token for private repositories.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  {connectModalService.service === 'github'
+                    ? 'GitHub Personal Access Token'
+                    : 'Notion Internal Integration Secret'}
+                </label>
+                <input
+                  type="password"
+                  value={accessTokenInput}
+                  onChange={(e) => { setAccessTokenInput(e.target.value); setModalError(null); }}
+                  placeholder={
+                    connectModalService.service === 'github'
+                      ? 'ghp_... or github_pat_...'
+                      : 'ntn_... or secret_...'
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
+                />
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  {connectModalService.service === 'github'
+                    ? 'Create a token in GitHub Settings → Developer settings → Personal access tokens (scopes: read:user, repo).'
+                    : 'Create an internal integration at notion.so/my-integrations, copy the secret, and share target pages with that integration.'}
+                </p>
+              </div>
+            )}
+
+            {modalError && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400 mt-0.5" />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             <div className="p-3 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 text-[11px] text-indigo-300 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 flex-shrink-0 text-indigo-400 mt-0.5" />
@@ -670,11 +753,17 @@ export const IntegrationsView: React.FC = () => {
                   <input
                     type="url"
                     value={googleCalendarIcsUrl}
-                    onChange={(e) => setGoogleCalendarIcsUrl(e.target.value)}
+                    onChange={(e) => { setGoogleCalendarIcsUrl(e.target.value); setModalError(null); }}
                     placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
                   />
                 </div>
+                {modalError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400 mt-0.5" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     onClick={() => setOauthSetupModal(null)}
@@ -713,11 +802,17 @@ export const IntegrationsView: React.FC = () => {
                   <input
                     type="password"
                     value={oauthClientSecret}
-                    onChange={(e) => setOauthClientSecret(e.target.value)}
+                    onChange={(e) => { setOauthClientSecret(e.target.value); setModalError(null); }}
                     placeholder="your-client-secret"
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-600 outline-none focus:border-indigo-500 font-mono"
                   />
                 </div>
+                {modalError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400 mt-0.5" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     onClick={() => setOauthSetupModal(null)}
@@ -818,13 +913,20 @@ export const IntegrationsView: React.FC = () => {
                   <input
                     type="password"
                     value={aiApiKey}
-                    onChange={(e) => setAiApiKey(e.target.value)}
+                    onChange={(e) => { setAiApiKey(e.target.value); setModalError(null); }}
                     placeholder="gsk_... or AIza..."
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 outline-none focus:border-indigo-500 font-mono"
                   />
                 </div>
               )}
             </div>
+
+            {modalError && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400 mt-0.5" />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <button
